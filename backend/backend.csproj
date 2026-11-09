@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <Compile Remove="src\Services\Employee\**\*.cs" />
+    <Compile Include="src\Services\Employee\EmployeeApiExtensions.cs" />
     <Folder Include="src\Services\Promotion\" />
     <Folder Include="src\Shared\" />
   </ItemGroup>
