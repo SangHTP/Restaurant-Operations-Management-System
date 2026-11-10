@@ -1,5 +1,4 @@
-﻿
-using backend.database;
+﻿using backend.database;
 using backend.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -47,6 +46,8 @@ namespace backend.Controllers
         }
 
         // POST: /api/daily-inventories
+        // The client only needs to send MenuItemID, Date and InitialQuantity.
+        // RemainingQuantity is always initialized from InitialQuantity.
         [HttpPost]
         public async Task<IActionResult> CreateDailyInventory(
             [FromBody] DailyInventory request)
@@ -59,20 +60,11 @@ namespace backend.Controllers
                 });
             }
 
-            if (request.InitialQuantity < 0 ||
-                request.RemainingQuantity < 0)
+            if (request.InitialQuantity < 0)
             {
                 return BadRequest(new
                 {
-                    message = "Quantities cannot be negative."
-                });
-            }
-
-            if (request.RemainingQuantity > request.InitialQuantity)
-            {
-                return BadRequest(new
-                {
-                    message = "Remaining quantity cannot exceed initial quantity."
+                    message = "Initial quantity cannot be negative."
                 });
             }
 
@@ -107,7 +99,7 @@ namespace backend.Controllers
                 MenuItemID = request.MenuItemID,
                 Date = selectedDate,
                 InitialQuantity = request.InitialQuantity,
-                RemainingQuantity = request.RemainingQuantity
+                RemainingQuantity = request.InitialQuantity
             };
 
             _context.DailyInventories.Add(inventory);
@@ -131,6 +123,7 @@ namespace backend.Controllers
         }
 
         // PUT: /api/daily-inventories/1
+        // Only InitialQuantity is editable. Preserve the amount already used.
         [HttpPut("{id:int}")]
         public async Task<IActionResult> UpdateDailyInventory(
             int id,
@@ -147,26 +140,28 @@ namespace backend.Controllers
                 });
             }
 
-            if (request.InitialQuantity < 0 ||
-                request.RemainingQuantity < 0)
+            if (request.InitialQuantity < 0)
             {
                 return BadRequest(new
                 {
-                    message = "Quantities cannot be negative."
+                    message = "Initial quantity cannot be negative."
                 });
             }
 
-            if (request.RemainingQuantity > request.InitialQuantity)
+            // Example: initial 50, remaining 35 means 15 portions were used.
+            // If initial changes to 60, remaining becomes 45.
+            var usedQuantity = inventory.InitialQuantity - inventory.RemainingQuantity;
+
+            if (request.InitialQuantity < usedQuantity)
             {
                 return BadRequest(new
                 {
-                    message = "Remaining quantity cannot exceed initial quantity."
+                    message = $"Initial quantity cannot be less than the {usedQuantity} portions already used."
                 });
             }
 
-            // Keep the menu item and date unchanged.
             inventory.InitialQuantity = request.InitialQuantity;
-            inventory.RemainingQuantity = request.RemainingQuantity;
+            inventory.RemainingQuantity = request.InitialQuantity - usedQuantity;
 
             await _context.SaveChangesAsync();
 
