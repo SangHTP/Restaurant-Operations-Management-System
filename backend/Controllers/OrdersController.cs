@@ -1,5 +1,7 @@
-﻿using backend.database;
-using backend.Models;
+﻿using System.Data;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Data.SqlClient;
+using backend.database;
 using backend.Models.DTOs;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -27,8 +29,6 @@ public class OrdersController : ControllerBase
     }
 
     // GET: api/orders
-    // GET: api/orders?status=In%20Progress
-    // GET: api/orders?date=2026-10-30
     [HttpGet]
     public async Task<ActionResult<IEnumerable<OrderListDto>>> GetOrders(
         [FromQuery] string? status,
@@ -70,11 +70,9 @@ public class OrdersController : ControllerBase
                     {
                         OrderDetailID = d.OrderDetailID,
                         MenuItemID = d.MenuItemID,
-
                         ItemName = d.MenuItem == null
                             ? ""
                             : d.MenuItem.ItemName,
-
                         Quantity = d.Quantity,
                         UnitPrice = d.UnitPrice,
                         Note = d.Note,
@@ -113,11 +111,9 @@ public class OrdersController : ControllerBase
                     {
                         OrderDetailID = d.OrderDetailID,
                         MenuItemID = d.MenuItemID,
-
                         ItemName = d.MenuItem == null
                             ? ""
                             : d.MenuItem.ItemName,
-
                         Quantity = d.Quantity,
                         UnitPrice = d.UnitPrice,
                         Note = d.Note,
@@ -142,6 +138,9 @@ public class OrdersController : ControllerBase
     }
 
     // POST: api/orders
+    // One request = one table.
+    // If the table already has a Serving order, append new details.
+    // Otherwise, create a new order.
     [HttpPost]
     public async Task<ActionResult<OrderListDto>> CreateOrder(
         CreateOrderRequest request)
@@ -154,7 +153,26 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Check whether the employee exists.
+        // This implementation supports exactly one table per request.
+        if (request.TableIDs == null || request.TableIDs.Count != 1)
+        {
+            return BadRequest(new
+            {
+                message = "Please select exactly one table for each order."
+            });
+        }
+
+        var tableId = request.TableIDs[0];
+
+        if (tableId < 1)
+        {
+            return BadRequest(new
+            {
+                message = "TableID must be a positive integer."
+            });
+        }
+
+        // Check employee.
         var employeeExists = await _db.Database
             .SqlQuery<int>(
                 $"SELECT COUNT(*) AS [Value] FROM Employees WHERE EmployeeID = {request.EmployeeID}")
@@ -168,29 +186,21 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Remove duplicate table IDs.
-        var tableIds = request.TableIDs
-            .Distinct()
-            .ToList();
+        // Check table.
+        var tableExists = await _db.Database
+            .SqlQuery<int>(
+                $"SELECT COUNT(*) AS [Value] FROM Tables WHERE TableID = {tableId}")
+            .SingleAsync() > 0;
 
-        // Check whether all specified tables exist.
-        foreach (var tableId in tableIds)
+        if (!tableExists)
         {
-            var tableExists = await _db.Database
-                .SqlQuery<int>(
-                    $"SELECT COUNT(*) AS [Value] FROM Tables WHERE TableID = {tableId}")
-                .SingleAsync() > 0;
-
-            if (!tableExists)
+            return BadRequest(new
             {
-                return BadRequest(new
-                {
-                    message = $"TableID {tableId} does not exist."
-                });
-            }
+                message = $"TableID {tableId} does not exist."
+            });
         }
 
-        // Retrieve active menu items.
+        // Validate menu items.
         var itemIds = request.Items
             .Select(i => i.MenuItemID)
             .Distinct()
@@ -213,64 +223,149 @@ public class OrdersController : ControllerBase
 
         try
         {
+            // Acquire a SQL Server application lock for this table.
+            // Different tables can still create orders independently.
+            var lockResource = $"Order_Table_{tableId}";
+
+            var connection = _db.Database.GetDbConnection();
+
+            await using var command = connection.CreateCommand();
+
+            command.Transaction = transaction.GetDbTransaction();
+            command.CommandText = """
+                DECLARE @result int;
+
+                EXEC @result = sys.sp_getapplock
+                    @Resource = @Resource,
+                    @LockMode = 'Exclusive',
+                    @LockOwner = 'Transaction',
+                    @LockTimeout = 10000;
+
+                SELECT @result;
+                """;
+
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "@Resource";
+            parameter.Value = lockResource;
+            command.Parameters.Add(parameter);
+
+            var lockResultValue = await command.ExecuteScalarAsync();
+
+            var lockResult = Convert.ToInt32(lockResultValue);
+
+            if (lockResult < 0)
+            {
+                throw new InvalidOperationException(
+                    $"Could not acquire table lock. sp_getapplock returned {lockResult}.");
+            }
+
+            // Find the active order belonging to this table.
+            var order = await _db.Orders
+                .Where(o =>
+                    o.Status == "Serving" &&
+                    o.OrderTables.Any(t => t.TableID == tableId))
+                .Include(o => o.OrderTables)
+                .Include(o => o.OrderDetails)
+                    .ThenInclude(d => d.MenuItem)
+                .OrderByDescending(o => o.OrderTime)
+                .ThenByDescending(o => o.OrderID)
+                .FirstOrDefaultAsync();
+
+            var isNewOrder = order == null;
             var now = DateTime.Now;
 
-            var order = new Order
+            if (order == null)
             {
-                EmployeeID = request.EmployeeID,
-                OrderTime = now,
-                Status = "Serving",
+                // No active order: create a new one.
+                order = new Order
+                {
+                    EmployeeID = request.EmployeeID,
+                    OrderTime = now,
+                    Status = "Serving",
 
-                OrderTables = tableIds
-                    .Select(id => new OrderTable
+                    OrderTables = new List<OrderTable>
                     {
-                        TableID = id
-                    })
-                    .ToList(),
+                        new OrderTable
+                        {
+                            TableID = tableId
+                        }
+                    },
 
-                OrderDetails = request.Items
-                    .Select(item => new OrderDetail
-                    {
-                        MenuItemID = item.MenuItemID,
-                        Quantity = item.Quantity,
+                    OrderDetails = new List<OrderDetail>()
+                };
 
-                        // Use the database price instead of trusting the frontend.
-                        UnitPrice = menuItems[item.MenuItemID].Price,
+                _db.Orders.Add(order);
+            }
 
-                        Note = string.IsNullOrWhiteSpace(item.Note)
-                            ? null
-                            : item.Note.Trim(),
+            // Append only new details.
+            // Never delete or recreate existing details because
+            // TRG_Deduct_Inventory may deduct inventory again.
+            foreach (var item in request.Items)
+            {
+                var newDetail = new OrderDetail
+                {
+                    MenuItemID = item.MenuItemID,
+                    Quantity = item.Quantity,
+                    UnitPrice = menuItems[item.MenuItemID].Price,
 
-                        Status = "Chờ chế biến",
-                        OrderTime = now
-                    })
-                    .ToList()
-            };
-            Console.WriteLine("========== CREATE ORDER DEBUG ==========");
-            Console.WriteLine($"Status before save: [{order.Status}]");
-            Console.WriteLine($"Database: {_db.Database.GetDbConnection().Database}");
-            Console.WriteLine($"Server: {_db.Database.GetDbConnection().DataSource}");
-            Console.WriteLine("========================================");
-            _db.Orders.Add(order);
+                    Note = string.IsNullOrWhiteSpace(item.Note)
+                        ? null
+                        : item.Note.Trim(),
 
-            // The SQL trigger may deduct inventory when order details are saved.
+                    Status = "Chờ chế biến",
+                    OrderTime = now
+                };
+
+                order.OrderDetails.Add(newDetail);
+            }
+
             await _db.SaveChangesAsync();
 
             await transaction.CommitAsync();
 
-            return CreatedAtAction(
-                nameof(GetOrder),
-                new { id = order.OrderID },
-                new
-                {
-                    order.OrderID,
-                    order.EmployeeID,
-                    order.OrderTime,
-                    order.Status,
-                    TableIDs = tableIds,
-                    Total = order.OrderDetails.Sum(
-                        d => d.Quantity * d.UnitPrice)
-                });
+            // Build the updated order response.
+            var result = new OrderListDto
+            {
+                OrderID = order.OrderID,
+                EmployeeID = order.EmployeeID,
+                OrderTime = order.OrderTime,
+                Status = order.Status,
+
+                TableIDs = order.OrderTables
+                    .Select(t => t.TableID)
+                    .ToList(),
+
+                Items = order.OrderDetails
+                    .Select(d => new OrderDetailDto
+                    {
+                        OrderDetailID = d.OrderDetailID,
+                        MenuItemID = d.MenuItemID,
+
+                        ItemName = d.MenuItem == null
+                            ? menuItems.GetValueOrDefault(d.MenuItemID)?.ItemName ?? ""
+                            : d.MenuItem.ItemName,
+
+                        Quantity = d.Quantity,
+                        UnitPrice = d.UnitPrice,
+                        Note = d.Note,
+                        Status = d.Status
+                    })
+                    .ToList(),
+
+                Total = order.OrderDetails
+                    .Sum(d => d.Quantity * d.UnitPrice)
+            };
+
+            if (isNewOrder)
+            {
+                return CreatedAtAction(
+                    nameof(GetOrder),
+                    new { id = order.OrderID },
+                    result);
+            }
+
+            // Existing order was updated, not newly created.
+            return Ok(result);
         }
         catch (DbUpdateException ex)
         {
@@ -278,7 +373,7 @@ public class OrdersController : ControllerBase
 
             return Conflict(new
             {
-                message = "Unable to create the order. Please check today's inventory and item quantities.",
+                message = "Unable to save the order. Please check today's inventory and item quantities.",
                 detail = ex.GetBaseException().Message
             });
         }
@@ -290,7 +385,6 @@ public class OrdersController : ControllerBase
     }
 
     // PUT: api/orders/1
-    // Body: { "status": "Pending Payment" }
     [HttpPut("{id:int}")]
     public async Task<IActionResult> UpdateOrderStatus(
         int id,
@@ -315,8 +409,7 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Update the status only.
-        // Do not recreate order details because the trigger may deduct inventory again.
+        // Update status only. Do not recreate order details.
         order.Status = request.Status;
 
         await _db.SaveChangesAsync();

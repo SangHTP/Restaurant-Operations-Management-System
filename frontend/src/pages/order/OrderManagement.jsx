@@ -8,8 +8,8 @@ import {
 import { getMenuItems } from '../../api/menuApi';
 
 const STATUSES = [
-    'In Progress',
-    'Pending Payment',
+    'Pending',
+    'Serving',
     'Completed',
     'Cancelled',
 ];
@@ -22,7 +22,7 @@ const EMPTY_ITEM = {
 
 const EMPTY_FORM = {
     employeeID: '',
-    tableIDs: '',
+    tableID: '',
     items: [{ ...EMPTY_ITEM }],
 };
 
@@ -246,27 +246,22 @@ export default function OrderManagement() {
             }
         }
 
-        const tableIDs = form.tableIDs.trim()
-            ? form.tableIDs.split(',').map((value) => Number(value.trim()))
-            : [];
+        const tableID = Number(form.tableID);
 
-        if (tableIDs.some((id) => !Number.isInteger(id) || id < 1)) {
-            setError('Table IDs must be valid IDs separated by commas.');
+        if (!Number.isInteger(tableID) || tableID < 1) {
+            setError('Please enter one valid Table ID.');
             return;
         }
 
-        if (new Set(tableIDs).size !== tableIDs.length) {
-            setError('Table IDs must not contain duplicates.');
-            return;
-        }
 
         setSaving(true);
 
         try {
-            // Một request duy nhất chứa tất cả món.
+            // One request contains one table and all selected items.
+            // The backend appends items to that table's active Serving order.
             const created = await createOrder({
                 employeeID,
-                tableIDs,
+                tableIDs: [tableID],
                 items: Array.from(mergedItems.values()),
             });
 
@@ -282,7 +277,7 @@ export default function OrderManagement() {
                 items: [{ ...EMPTY_ITEM }],
             });
             setShowCreateForm(false);
-            setMessage('	Order with multiple items created successfully.');
+            setMessage('Order created or updated successfully.');
         } catch (err) {
             setError(err.message || 'Failed to create order.');
         } finally {
@@ -328,7 +323,7 @@ export default function OrderManagement() {
                 <h1 className="mt-2 text-3xl font-bold">Order Management</h1>
 
                 <p className="mt-2 text-sm text-slate-300">
-                    Create an order with multiple items in a single submission.
+                    Create an order for one table. New items are added to its active Serving order.
                 </p>
 
                 <div className="mt-5 flex flex-wrap gap-3">
@@ -397,15 +392,19 @@ export default function OrderManagement() {
                         </label>
 
                         <label className="text-sm font-semibold text-slate-700">
-                            Table IDs
+                            Table ID *
                             <input
-                                value={form.tableIDs}
-                                onChange={(e) => updateForm('tableIDs', e.target.value)}
+                                required
+                                min="1"
+                                step="1"
+                                type="number"
+                                value={form.tableID}
+                                onChange={(e) => updateForm('tableID', e.target.value)}
                                 className="mt-1 w-full rounded-xl border border-slate-300 p-3"
-                                placeholder="e.g. 1,2"
+                                placeholder="e.g. 1"
                             />
                             <span className="mt-1 block text-xs font-normal text-slate-500">
-                                Enter table IDs separated by commas.
+                                Select one table. Additional orders for this table will be added to its active Serving order.
                             </span>
                         </label>
                     </div>
@@ -558,8 +557,8 @@ export default function OrderManagement() {
                         key={status}
                         onClick={() => setFilterStatus(status)}
                         className={`rounded-xl border px-4 py-2 text-sm font-bold ${filterStatus === status
-                                ? 'border-[#081126] bg-[#081126] text-white'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            ? 'border-[#081126] bg-[#081126] text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                             }`}
                     >
                         {status}
@@ -610,8 +609,8 @@ export default function OrderManagement() {
                                         key={id}
                                         onClick={() => setSelectedId(id)}
                                         className={`flex w-full items-center justify-between gap-4 p-5 text-left hover:bg-slate-50 ${selectedId === id
-                                                ? 'border-l-4 border-[#081126] bg-amber-50/50'
-                                                : ''
+                                            ? 'border-l-4 border-[#081126] bg-amber-50/50'
+                                            : ''
                                             }`}
                                     >
                                         <div>

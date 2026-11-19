@@ -58,12 +58,10 @@ export default function DailyInventoryManagement() {
     const [form, setForm] = useState({
         menuItemID: '',
         initialQuantity: '50',
-        remainingQuantity: '50',
     });
 
     const [editForm, setEditForm] = useState({
         initialQuantity: '0',
-        remainingQuantity: '0',
     });
 
     const availableMenuItems = useMemo(() => {
@@ -89,29 +87,6 @@ export default function DailyInventoryManagement() {
             return name.includes(keyword) || id.includes(keyword);
         });
     }, [inventories, search]);
-
-    const stats = useMemo(() => {
-        const initial = inventories.reduce(
-            (sum, item) => sum + getInitialQuantity(item), 0
-        );
-
-        const remaining = inventories.reduce(
-            (sum, item) => sum + getRemainingQuantity(item), 0
-        );
-
-        const lowStock = inventories.filter(item => {
-            const total = getInitialQuantity(item);
-            return total > 0 && getRemainingQuantity(item) / total <= 0.2;
-        }).length;
-
-        return {
-            count: inventories.length,
-            initial,
-            remaining,
-            used: initial - remaining,
-            lowStock,
-        };
-    }, [inventories]);
 
     const loadMenuItems = useCallback(async () => {
         const result = await getMenuItems();
@@ -162,7 +137,6 @@ export default function DailyInventoryManagement() {
         setForm({
             menuItemID: '',
             initialQuantity: '50',
-            remainingQuantity: '50',
         });
         setEditingId(null);
     }
@@ -173,7 +147,8 @@ export default function DailyInventoryManagement() {
 
         const menuItemID = Number(form.menuItemID);
         const initialQuantity = Number(form.initialQuantity);
-        const remainingQuantity = Number(form.remainingQuantity);
+        // New inventory starts with all prepared portions available.
+        const remainingQuantity = initialQuantity;
 
         if (!menuItemID) {
             setError('Please select a menu item.');
@@ -182,16 +157,9 @@ export default function DailyInventoryManagement() {
 
         if (
             !Number.isInteger(initialQuantity) ||
-            !Number.isInteger(remainingQuantity) ||
-            initialQuantity < 0 ||
-            remainingQuantity < 0
+            initialQuantity < 0
         ) {
             setError('Quantity must be a non-negative integer.');
-            return;
-        }
-
-        if (remainingQuantity > initialQuantity) {
-            setError('Remaining quantity cannot exceed initial quantity.');
             return;
         }
 
@@ -219,7 +187,6 @@ export default function DailyInventoryManagement() {
         setEditingId(getInventoryId(item));
         setEditForm({
             initialQuantity: String(getInitialQuantity(item)),
-            remainingQuantity: String(getRemainingQuantity(item)),
         });
         resetMessages();
 
@@ -233,30 +200,17 @@ export default function DailyInventoryManagement() {
         resetMessages();
 
         const initialQuantity = Number(editForm.initialQuantity);
-        const remainingQuantity = Number(editForm.remainingQuantity);
 
-        if (
-            !Number.isInteger(initialQuantity) ||
-            !Number.isInteger(remainingQuantity) ||
-            initialQuantity < 0 ||
-            remainingQuantity < 0
-        ) {
-            setError('	Quantity must be a non-negative integer.');
-            return;
-        }
-
-        if (remainingQuantity > initialQuantity) {
-            setError('Remaining quantity cannot exceed initial quantity.');
+        if (!Number.isInteger(initialQuantity) || initialQuantity < 0) {
+            setError('Initial quantity must be a non-negative integer.');
             return;
         }
 
         setSaving(true);
 
         try {
-            await updateDailyInventory(id, {
-                initialQuantity,
-                remainingQuantity,
-            });
+            // Backend preserves the quantity already used and recalculates remaining stock.
+            await updateDailyInventory(id, { initialQuantity });
 
             setEditingId(null);
             setNotice('Food quantity updated successfully.');
@@ -340,57 +294,6 @@ export default function DailyInventoryManagement() {
                 </div>
             )}
 
-            {/* Thống kê */}
-            <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                {[
-                    {
-                        label: 'Registered Items',
-                        value: stats.count,
-                        detail: 'Daily Menu Items',
-                    },
-                    {
-                        label: 'Initial Quantity',
-                        value: stats.initial,
-                        detail: 'Total Prepared Quantity',
-                    },
-                    {
-                        label: 'Remaining Quantity',
-                        value: stats.remaining,
-                        detail: 'Current Inventory',
-                    },
-                    {
-                        label: 'Used Quantity',
-                        value: stats.used,
-                        detail: 'Quantity Used',
-                    },
-                    {
-                        label: 'Low Stock Items',
-                        value: stats.lowStock,
-                        detail: '20% or less remaining',
-                    },
-                ].map((stat, index) => (
-                    <article
-                        key={stat.label}
-                        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
-                    >
-                        <div className="mb-3 flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-500">
-                                {stat.label}
-                            </span>
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#081126] text-sm font-black text-[#DCC8A8]">
-                                {['▦', '＋', '✓', '↘', '!'][index]}
-                            </span>
-                        </div>
-                        <div className="text-2xl font-black text-[#081126]">
-                            {stat.value}
-                        </div>
-                        <p className="mt-2 text-xs text-slate-400">
-                            {stat.detail}
-                        </p>
-                    </article>
-                ))}
-            </section>
-
             {/* Form thêm món */}
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -399,7 +302,7 @@ export default function DailyInventoryManagement() {
                             Add Food Quantity
                         </h2>
                         <p className="mt-1 text-xs text-slate-500">
-                            Set inventory for {formatDate(selectedDate)}.
+                            Set the prepared quantity for {formatDate(selectedDate)}. Remaining stock starts at the same quantity.
                         </p>
                     </div>
 
@@ -410,7 +313,7 @@ export default function DailyInventoryManagement() {
 
                 <form
                     onSubmit={handleCreate}
-                    className="mt-5 grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-4"
+                    className="mt-5 grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-3"
                 >
                     <div>
                         <label
@@ -457,28 +360,6 @@ export default function DailyInventoryManagement() {
                             onChange={event => setForm({
                                 ...form,
                                 initialQuantity: event.target.value,
-                            })}
-                            required
-                            className="w-full rounded-xl border border-slate-300 px-3 py-3 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100"
-                        />
-                    </div>
-
-                    <div>
-                        <label
-                            htmlFor="remaining-quantity"
-                            className="mb-2 block text-sm font-semibold text-slate-700"
-                        >
-                            Remaining Quantity
-                        </label>
-                        <input
-                            id="remaining-quantity"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={form.remainingQuantity}
-                            onChange={event => setForm({
-                                ...form,
-                                remainingQuantity: event.target.value,
                             })}
                             required
                             className="w-full rounded-xl border border-slate-300 px-3 py-3 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100"
@@ -547,13 +428,13 @@ export default function DailyInventoryManagement() {
                         <div className="text-3xl text-slate-300">▤</div>
                         <p className="mt-3 text-sm font-bold text-slate-700">
                             {inventories.length === 0
-                                    ? 'No inventory data available'
-                                    : 'No items found'}
+                                ? 'No inventory data available'
+                                : 'No items found'}
                         </p>
                         <p className="mt-1 text-xs text-slate-500">
                             {inventories.length === 0
-                                    ? 'Add a menu item using the form above.'
-                                    : 'Try a different search keyword.'}
+                                ? 'Add a menu item using the form above.'
+                                : 'Try a different search keyword.'}
                         </p>
                     </div>
                 ) : (
@@ -561,13 +442,13 @@ export default function DailyInventoryManagement() {
                         <table className="w-full min-w-[850px] text-left text-sm">
                             <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                                 <tr>
-                                            <th className="px-5 py-3">ID</th>
-                                            <th className="px-5 py-3">Item Name</th>
-                                            <th className="px-5 py-3">Date</th>
-                                            <th className="px-5 py-3">Initial</th>
-                                            <th className="px-5 py-3">Remaining</th>
-                                            <th className="px-5 py-3">Status</th>
-                                            <th className="px-5 py-3 text-right">Actions</th>
+                                    <th className="px-5 py-3">ID</th>
+                                    <th className="px-5 py-3">Item Name</th>
+                                    <th className="px-5 py-3">Date</th>
+                                    <th className="px-5 py-3">Initial</th>
+                                    <th className="px-5 py-3">Remaining</th>
+                                    <th className="px-5 py-3">Status</th>
+                                    <th className="px-5 py-3 text-right">Actions</th>
                                 </tr>
                             </thead>
 
@@ -619,28 +500,13 @@ export default function DailyInventoryManagement() {
                                             </td>
 
                                             <td className="px-5 py-4">
-                                                {isEditing ? (
-                                                    <input
-                                                        aria-label="Remaining Quantity"
-                                                        type="number"
-                                                        min="0"
-                                                        step="1"
-                                                        value={editForm.remainingQuantity}
-                                                        onChange={event => setEditForm({
-                                                            ...editForm,
-                                                            remainingQuantity: event.target.value,
-                                                        })}
-                                                        className="w-20 rounded-lg border border-slate-300 px-2 py-2 outline-none focus:border-amber-600"
-                                                    />
-                                                ) : (
-                                                    <span className={
-                                                        `font-bold ${lowStock
-                                                            ? 'text-rose-600'
-                                                            : 'text-emerald-700'
-                                                        }`
-                                                    }>
-                                                        {remaining}
-                                                    </span>
+                                                <span className={`font-bold ${lowStock ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                                    {remaining}
+                                                </span>
+                                                {isEditing && (
+                                                    <p className="mt-1 text-xs text-slate-500">
+                                                        Remaining stock is recalculated automatically.
+                                                    </p>
                                                 )}
                                             </td>
 
@@ -696,7 +562,7 @@ export default function DailyInventoryManagement() {
                                                             onClick={() => handleEdit(item)}
                                                             className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
                                                         >
-                                                               Edit
+                                                            Edit
                                                         </button>
                                                     )}
                                                 </div>
@@ -709,16 +575,6 @@ export default function DailyInventoryManagement() {
                     </div>
                 )}
 
-                <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 text-xs text-slate-500">
-                    <span>
-                        Total Items: <strong className="text-slate-800">{stats.count}</strong>
-                    </span>
-                    <span>
-                        Remaining: <strong className="text-slate-800">{stats.remaining}</strong>
-                        {' / '}
-                        <strong className="text-slate-800">{stats.initial}</strong>
-                    </span>
-                </div>
             </section>
         </div>
     );
