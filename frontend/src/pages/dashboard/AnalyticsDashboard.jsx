@@ -1,112 +1,185 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import IconGlyph from '../../components/common/IconGlyph';
+import { reportApi } from '../../api/reportApi';
 
-const REVENUE_STATS = {
-    dailyTotal: '45,280,000 VND',
-    monthlyTotal: '1,240,500,000 VND',
-    ordersToday: 86,
-    avgTableTurn: '1.4 hours',
-    satisfactionRate: '98.5%',
+const REPORT_TABS = [
+    { id: 'revenue', label: 'Revenue & Sales', icon: '📊' },
+    { id: 'dishes', label: 'Best & Worst Dishes', icon: '🥩' },
+    { id: 'orders', label: 'Order Statistics', icon: '🧾' },
+    { id: 'tables', label: 'Table Occupancy', icon: '🪑' },
+    { id: 'quantities', label: 'Daily Food Quantity', icon: '🍽️' },
+    { id: 'service', label: 'Service Status', icon: '🛎️' },
+    { id: 'staff', label: 'Staff Performance', icon: '👨‍🍳' },
+    { id: 'promo', label: 'Promotion Impact', icon: '🎟️' },
+];
+
+const formatVND = (value) => {
+    const num = Number(value) || 0;
+    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(num);
 };
 
-const BEST_SELLING = [
-    { rank: 1, name: 'Wagyu A5 Ribeye Flambé', sold: 142, revenue: '170,400,000 VND' },
-    { rank: 2, name: 'Galaxy Lobster Hotpot', sold: 98, revenue: '176,400,000 VND' },
-    { rank: 3, name: 'Truffle Mushroom Risotto', sold: 85, revenue: '38,250,000 VND' },
-    { rank: 4, name: 'Gold Leaf Cocktails', sold: 210, revenue: '52,500,000 VND' },
-];
+const formatNumber = (value) => {
+    return new Intl.NumberFormat('vi-VN').format(Number(value) || 0);
+};
 
-const WORST_SELLING = [
-    { rank: 10, name: 'Steamed Tofu Salad', sold: 4, revenue: '480,000 VND' },
-    { rank: 9, name: 'Cold Tomato Soup', sold: 7, revenue: '1,050,000 VND' },
-];
+const formatDateTime = (isoString) => {
+    if (!isoString) return '-';
+    const date = new Date(isoString);
+    if (isNaN(date.getTime())) return isoString;
+    return date.toLocaleString('vi-VN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+    });
+};
 
-const ORDER_STATUS_STATS = [
-    { status: 'Completed', count: 72, share: '83.7%' },
-    { status: 'In progress', count: 8, share: '9.3%' },
-    { status: 'Cancelled', count: 6, share: '7.0%' },
-];
+const getDateFilter = (rangeKey) => {
+    const now = new Date();
+    const toDate = now.toISOString().slice(0, 10);
+    let fromDate = toDate;
 
-const DAILY_FOOD_QUANTITIES = [
-    { dish: 'Wagyu A5 Ribeye Flambé', breakfast: 12, lunch: 48, dinner: 82, total: 142 },
-    { dish: 'Galaxy Lobster Hotpot', breakfast: 4, lunch: 31, dinner: 63, total: 98 },
-    { dish: 'Truffle Mushroom Risotto', breakfast: 10, lunch: 37, dinner: 38, total: 85 },
-    { dish: 'Gold Leaf Cocktails', breakfast: 18, lunch: 72, dinner: 120, total: 210 },
-];
-
-const SERVICE_STATUS_STATS = [
-    { status: 'Waiting for kitchen', count: 3, detail: 'Orders accepted and queued' },
-    { status: 'Preparing', count: 5, detail: 'Currently being prepared' },
-    { status: 'Ready to serve', count: 4, detail: 'Awaiting service staff' },
-    { status: 'Serving', count: 2, detail: 'Being served at tables' },
-    { status: 'Completed', count: 72, detail: 'Service finished' },
-];
+    if (rangeKey === 'ThisWeek') {
+        const past = new Date();
+        past.setDate(now.getDate() - 6);
+        fromDate = past.toISOString().slice(0, 10);
+    } else if (rangeKey === 'ThisMonth') {
+        const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+        fromDate = firstDay.toISOString().slice(0, 10);
+    } else if (rangeKey === 'ThisYear') {
+        const firstDay = new Date(now.getFullYear(), 0, 1);
+        fromDate = firstDay.toISOString().slice(0, 10);
+    }
+    return { fromDate, toDate };
+};
 
 export default function AnalyticsDashboard() {
     const [reportType, setReportType] = useState('revenue');
     const [dateRange, setDateRange] = useState('Today');
     const [toast, setToast] = useState('');
+    const [exporting, setExporting] = useState(false);
+
+    // Dashboard overview data (Top KPI cards)
+    const [dashboard, setDashboard] = useState(null);
+    const [dashboardLoading, setDashboardLoading] = useState(true);
+
+    // Active tab data
+    const [tabData, setTabData] = useState(null);
+    const [tabLoading, setTabLoading] = useState(false);
+    const [tabError, setTabError] = useState('');
 
     const showToast = (msg) => {
         setToast(msg);
-        setTimeout(() => setToast(''), 3500);
+        setTimeout(() => setToast(''), 4000);
     };
 
-    const handleExportReport = () => {
-        const reportRows = {
-            revenue: [
-                ['Metric', 'Value'],
-                ['Today revenue', REVENUE_STATS.dailyTotal],
-                ['Monthly revenue', REVENUE_STATS.monthlyTotal],
-                ['Orders today', REVENUE_STATS.ordersToday],
-            ],
-            dishes: [
-                ['Ranking', 'Dish', 'Quantity sold', 'Revenue'],
-                ...BEST_SELLING.map((dish) => [dish.rank, dish.name, dish.sold, dish.revenue]),
-                ...WORST_SELLING.map((dish) => ['Low-selling', dish.name, dish.sold, dish.revenue]),
-            ],
-            orders: [['Order status', 'Order count', 'Share'], ...ORDER_STATUS_STATS.map((row) => [row.status, row.count, row.share])],
-            tables: [
-                ['Dining area', 'Occupancy'],
-                ['Main Dining Hall', '85%'],
-                ['VIP Garden Lounge', '100%'],
-                ['Sky Bar Terrace', '60%'],
-            ],
-            quantities: [
-                ['Dish', 'Breakfast', 'Lunch', 'Dinner', 'Total portions'],
-                ...DAILY_FOOD_QUANTITIES.map((row) => [row.dish, row.breakfast, row.lunch, row.dinner, row.total]),
-            ],
-            service: [['Service status', 'Orders', 'Description'], ...SERVICE_STATUS_STATS.map((row) => [row.status, row.count, row.detail])],
-            staff: [
-                ['Employee', 'Position', 'Tables served', 'Rating'],
-                ['Staff Le Minh', 'Head Waiter', 42, 4.9],
-                ['Chef Antoine Le', 'Executive Chef', 86, 5.0],
-                ['Tran Hoang Nam', 'Senior Bartender', 35, 4.8],
-            ],
-            promo: [
-                ['Promotion', 'Uses', 'Sales generated'],
-                ['LUMIERE10 (VIP 10% OFF)', 28, '84,000,000 VND'],
-                ['AUTUMN500K (500k Voucher)', 12, '42,000,000 VND'],
-            ],
-        };
-        const escapeCsv = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-        const csv = reportRows[reportType].map((row) => row.map(escapeCsv).join(',')).join('\r\n');
-        const file = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
-        const downloadUrl = URL.createObjectURL(file);
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.download = `lumiere-${reportType}-${dateRange.toLowerCase()}.csv`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-        showToast('Report exported as CSV.');
+    // 1. Fetch Dashboard KPI
+    const loadDashboardOverview = useCallback(async () => {
+        setDashboardLoading(true);
+        try {
+            const data = await reportApi.getDashboard();
+            setDashboard(data);
+        } catch (err) {
+            console.error('Failed to load business dashboard:', err);
+        } finally {
+            setDashboardLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        loadDashboardOverview();
+    }, [loadDashboardOverview]);
+
+    // 2. Fetch Active Tab Data based on reportType & dateRange
+    const loadTabData = useCallback(async () => {
+        setTabLoading(true);
+        setTabError('');
+        const filter = getDateFilter(dateRange);
+
+        try {
+            let data = null;
+            switch (reportType) {
+                case 'revenue':
+                    data = await reportApi.getRevenueReport(filter);
+                    break;
+                case 'dishes': {
+                    const [best, worst] = await Promise.all([
+                        reportApi.getBestSellers(filter),
+                        reportApi.getWorstSellers(filter),
+                    ]);
+                    data = { bestSellers: best || [], worstSellers: worst || [] };
+                    break;
+                }
+                case 'orders':
+                    data = await reportApi.getOrderStatistics(filter);
+                    break;
+                case 'tables':
+                    data = await reportApi.getTableUsage(filter);
+                    break;
+                case 'quantities':
+                    data = await reportApi.getDailyFoodQuantities(filter.toDate);
+                    break;
+                case 'service':
+                    data = await reportApi.getServiceStatus(filter);
+                    break;
+                case 'staff':
+                    data = await reportApi.getEmployeePerformance(filter);
+                    break;
+                case 'promo':
+                    data = await reportApi.getPromotionEffectiveness(filter);
+                    break;
+                default:
+                    break;
+            }
+            setTabData(data);
+        } catch (err) {
+            console.error(`Failed to load ${reportType} report:`, err);
+            setTabError(err.message || 'Không thể tải dữ liệu báo cáo từ máy chủ.');
+        } finally {
+            setTabLoading(false);
+        }
+    }, [reportType, dateRange]);
+
+    useEffect(() => {
+        loadTabData();
+    }, [loadTabData]);
+
+    // 3. Export CSV using real backend API
+    const handleExportReport = async () => {
+        if (exporting) return;
+        setExporting(true);
+        const filter = getDateFilter(dateRange);
+
+        try {
+            const blob = await reportApi.exportReport({
+                reportType,
+                fromDate: filter.fromDate,
+                toDate: filter.toDate,
+                format: 'csv',
+            });
+
+            const downloadUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = downloadUrl;
+            link.download = `lumiere-${reportType}-${filter.fromDate}-${filter.toDate}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+            showToast('Đã tải xuống file CSV thành công!');
+        } catch (err) {
+            console.error('Export report error:', err);
+            showToast('Lỗi xuất báo cáo: ' + (err.message || 'Vui lòng thử lại.'));
+        } finally {
+            setExporting(false);
+        }
     };
 
     return (
         <div className="max-w-7xl mx-auto px-4 py-8 font-sans space-y-8">
 
-            {/* TOAST */}
+            {/* TOAST NOTIFICATION */}
             {toast && (
                 <div className="fixed top-20 right-6 z-50 bg-[#081126] text-[#DCC8A8] border border-[#DCC8A8]/40 px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 animate-bounce">
                     <span className="font-black text-sm">✦</span>
@@ -125,25 +198,47 @@ export default function AnalyticsDashboard() {
                         Business Dashboard & Reporting
                     </h1>
                     <p className="text-xs text-[#8995AD] mt-1.5">
-                        Track revenue reports, dish leaderboards, order statistics, table usage, and staff efficiency.
+                        Dữ liệu thời gian thực: doanh thu, món bán chạy/chậm, đơn hàng, hiệu suất bàn và nhân viên.
                     </p>
                 </div>
 
                 <button
                     onClick={handleExportReport}
-                    className="relative z-10 px-5 py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-2xl shadow-lg hover:scale-105 transition cursor-pointer flex items-center gap-2"
+                    disabled={exporting}
+                    className="relative z-10 px-5 py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-2xl shadow-lg hover:scale-105 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
                 >
-                    <IconGlyph glyph="📥" size={15} /> Export Report (CSV)
+                    <IconGlyph glyph="📥" size={15} />
+                    {exporting ? 'Đang xuất CSV...' : 'Export Report (CSV)'}
                 </button>
             </div>
 
-            {/* KPI METRIC CARDS */}
+            {/* KPI METRIC CARDS (REAL DATA FROM BACKEND DASHBOARD) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
                 {[
-                    { label: 'Today Revenue', val: REVENUE_STATS.dailyTotal, sub: '▲ 14% vs yesterday', color: 'text-[#081126]' },
-                    { label: 'Monthly Revenue', val: REVENUE_STATS.monthlyTotal, sub: 'Target: 1.5B VND', color: 'text-amber-900' },
-                    { label: 'Total Orders', val: REVENUE_STATS.ordersToday, sub: '86 completed bills', color: 'text-emerald-700' },
-                    { label: 'Avg Table Turnover', val: REVENUE_STATS.avgTableTurn, sub: 'Optimal occupancy', color: 'text-indigo-900' },
+                    {
+                        label: 'Doanh thu hôm nay',
+                        val: dashboardLoading ? '...' : formatVND(dashboard?.todayRevenue),
+                        sub: dashboardLoading ? 'Đang cập nhật...' : `${formatNumber(dashboard?.todayOrders)} đơn đã thanh toán`,
+                        color: 'text-[#081126]',
+                    },
+                    {
+                        label: 'Doanh thu tháng này',
+                        val: dashboardLoading ? '...' : formatVND(dashboard?.monthRevenue),
+                        sub: dashboardLoading ? 'Đang cập nhật...' : `${formatNumber(dashboard?.monthOrders)} đơn trong tháng`,
+                        color: 'text-amber-900',
+                    },
+                    {
+                        label: 'Đặt bàn hôm nay',
+                        val: dashboardLoading ? '...' : formatNumber(dashboard?.todayReservations),
+                        sub: dashboard ? `Đánh giá TB: ${dashboard.averageRating} / 5.0 ⭐` : 'Lượt đặt hôm nay',
+                        color: 'text-emerald-700',
+                    },
+                    {
+                        label: 'Bàn đang phục vụ',
+                        val: dashboardLoading ? '...' : `${dashboard?.activeTables || 0} / ${dashboard?.totalTables || 0}`,
+                        sub: dashboard?.totalTables ? `Công suất bàn: ${Math.round(((dashboard.activeTables || 0) * 100) / dashboard.totalTables)}%` : 'Bàn đang sử dụng',
+                        color: 'text-indigo-900',
+                    },
                 ].map((kpi, idx) => (
                     <div key={idx} className="bg-white p-6 rounded-3xl border border-stone-200 shadow-md">
                         <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">{kpi.label}</span>
@@ -153,249 +248,523 @@ export default function AnalyticsDashboard() {
                 ))}
             </div>
 
-            {/* REPORT SELECTION TABS */}
+            {/* REPORT SELECTION TABS & FILTER */}
             <div className="bg-white rounded-3xl border border-stone-200 shadow-lg p-6 space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-100 pb-4">
-                    <div className="flex gap-2 overflow-x-auto">
-                        {[
-                            { id: 'revenue', label: 'Revenue & Sales', icon: '📊' },
-                            { id: 'dishes', label: 'Best & Worst Dishes', icon: '🥩' },
-                            { id: 'orders', label: 'Order Statistics', icon: '🧾' },
-                            { id: 'tables', label: 'Table Occupancy', icon: '🪑' },
-                            { id: 'quantities', label: 'Daily Food Quantity', icon: '🍽️' },
-                            { id: 'service', label: 'Service Status', icon: '🛎️' },
-                            { id: 'staff', label: 'Staff Performance', icon: '👨‍🍳' },
-                            { id: 'promo', label: 'Promotion Impact', icon: '🎟️' },
-                        ].map(t => (
+                    <div className="flex gap-2 overflow-x-auto pb-2 sm:pb-0 w-full sm:w-auto">
+                        {REPORT_TABS.map((t) => (
                             <button
                                 key={t.id}
                                 onClick={() => setReportType(t.id)}
-                                className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer border ${
+                                className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer border whitespace-nowrap ${
                                     reportType === t.id
                                         ? 'bg-[#081126] text-[#DCC8A8] border-[#DCC8A8]'
                                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                                 }`}
                             >
-                                <><IconGlyph glyph={t.icon} size={14} /> {t.label}</>
+                                <IconGlyph glyph={t.icon} size={14} /> {t.label}
                             </button>
                         ))}
                     </div>
 
-                    <select
-                        value={dateRange}
-                        onChange={e => setDateRange(e.target.value)}
-                        className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700"
-                    >
-                        <option value="Today">Today</option>
-                        <option value="ThisWeek">This Week</option>
-                        <option value="ThisMonth">This Month</option>
-                        <option value="ThisYear">This Year</option>
-                    </select>
+                    <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <span className="text-xs font-bold text-slate-400">Kỳ báo cáo:</span>
+                        <select
+                            value={dateRange}
+                            onChange={(e) => setDateRange(e.target.value)}
+                            className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                        >
+                            <option value="Today">Hôm nay (Today)</option>
+                            <option value="ThisWeek">7 ngày qua (This Week)</option>
+                            <option value="ThisMonth">Tháng này (This Month)</option>
+                            <option value="ThisYear">Năm nay (This Year)</option>
+                        </select>
+                    </div>
                 </div>
 
+                {/* LOADING STATE */}
+                {tabLoading && (
+                    <div className="py-16 text-center">
+                        <div className="inline-block w-8 h-8 border-4 border-amber-300 border-t-[#081126] rounded-full animate-spin mb-3"></div>
+                        <p className="text-xs font-bold text-slate-500">Đang truy vấn dữ liệu từ cơ sở dữ liệu...</p>
+                    </div>
+                )}
+
+                {/* ERROR STATE */}
+                {!tabLoading && tabError && (
+                    <div className="p-6 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs">
+                        <p className="font-bold">⚠️ Có lỗi xảy ra khi tải báo cáo:</p>
+                        <p className="mt-1">{tabError}</p>
+                        <button
+                            onClick={loadTabData}
+                            className="mt-3 px-3 py-1.5 bg-rose-600 text-white font-bold rounded-lg hover:bg-rose-700 transition"
+                        >
+                            Thử lại
+                        </button>
+                    </div>
+                )}
+
                 {/* TAB DETAILS */}
-                {reportType === 'revenue' && (
-                    <div className="space-y-4">
-                        <div className="flex justify-between items-center">
-                            <div>
-                                <h3 className="font-serif font-bold text-xl text-slate-900">Hourly Revenue Performance</h3>
-                                <p className="text-xs text-slate-500">Real-time sales distribution across dining service hours</p>
-                            </div>
-                            <span className="text-xs font-bold text-amber-900 bg-amber-50 border border-amber-200 px-3 py-1 rounded-full">
-                                Peak Hour: 20:00 (100% Capacity)
-                            </span>
-                        </div>
-                        <div className="grid grid-cols-6 gap-4 pt-10 pb-4 items-end h-64 bg-[#081126] p-6 rounded-3xl border border-[#DCC8A8]/30 relative overflow-hidden">
-                            <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
-                            {[
-                                { hour: '11:00', val: 30, amount: '13.5M' },
-                                { hour: '13:00', val: 75, amount: '33.9M' },
-                                { hour: '15:00', val: 20, amount: '9.0M' },
-                                { hour: '18:00', val: 95, amount: '43.0M' },
-                                { hour: '20:00', val: 100, amount: '45.2M' },
-                                { hour: '22:00', val: 50, amount: '22.6M' },
-                            ].map((bar, i) => (
-                                <div key={i} className="flex flex-col items-center gap-2 h-full justify-end group cursor-pointer relative z-10">
-                                    <span className="text-[10px] font-black text-[#DCC8A8] opacity-80 group-hover:opacity-100 group-hover:scale-110 transition-all font-mono">
-                                        {bar.amount}
-                                    </span>
-                                    <div className="w-full max-w-[48px] bg-slate-800/60 rounded-2xl h-full flex items-end p-1 border border-white/10 group-hover:border-[#DCC8A8]/60 transition-colors">
-                                        <div
-                                            className="w-full bg-gradient-to-t from-amber-600 via-[#DCC8A8] to-amber-200 rounded-xl transition-all duration-500 shadow-[0_0_12px_rgba(220,200,168,0.3)] group-hover:shadow-[0_0_20px_rgba(220,200,168,0.7)] group-hover:brightness-125"
-                                            style={{ height: `${bar.val}%` }}
-                                        ></div>
+                {!tabLoading && !tabError && (
+                    <>
+                        {/* 1. UC-41: REVENUE REPORT */}
+                        {reportType === 'revenue' && (
+                            <div className="space-y-6">
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Thực thu (Net Revenue)</span>
+                                        <span className="text-xl font-black text-[#081126] mt-1 block">
+                                            {formatVND(tabData?.netRevenue)}
+                                        </span>
                                     </div>
-                                    <span className="text-[11px] font-bold text-slate-300 font-mono mt-1">{bar.hour}</span>
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Tổng số hóa đơn</span>
+                                        <span className="text-xl font-black text-emerald-800 mt-1 block">
+                                            {formatNumber(tabData?.totalOrders)}
+                                        </span>
+                                    </div>
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Giá trị TB / Hóa đơn</span>
+                                        <span className="text-xl font-black text-amber-900 mt-1 block">
+                                            {formatVND(tabData?.averageOrderValue)}
+                                        </span>
+                                    </div>
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Tổng chiết khấu (Khuyến mãi)</span>
+                                        <span className="text-xl font-black text-rose-800 mt-1 block">
+                                            {formatVND(tabData?.totalDiscount)}
+                                        </span>
+                                    </div>
                                 </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
 
-                {reportType === 'dishes' && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
-                            <h4 className="font-serif font-bold text-emerald-900 text-lg"><IconGlyph glyph="🏆" size={18} /> Top 4 Best-Selling Dishes</h4>
-                            <div className="divide-y divide-slate-200">
-                                {BEST_SELLING.map(d => (
-                                    <div key={d.rank} className="py-2.5 flex justify-between items-center text-xs">
+                                <div className="space-y-3">
+                                    <div className="flex justify-between items-center">
                                         <div>
-                                            <span className="font-bold text-slate-900">{d.rank}. {d.name}</span>
-                                            <span className="text-slate-400 block text-[10px]">{d.sold} portions ordered</span>
+                                            <h3 className="font-serif font-bold text-xl text-slate-900">Chi tiết doanh thu theo ngày</h3>
+                                            <p className="text-xs text-slate-500">Phân bổ doanh thu và lượng hóa đơn theo thời gian thực</p>
                                         </div>
-                                        <span className="font-mono font-bold text-emerald-800">{d.revenue}</span>
                                     </div>
-                                ))}
-                            </div>
-                        </div>
 
-                        <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
-                            <h4 className="font-serif font-bold text-rose-900 text-lg"><IconGlyph glyph="⚠️" size={18} /> Lowest Selling Dishes (Needs Promotion)</h4>
-                            <div className="divide-y divide-slate-200">
-                                {WORST_SELLING.map(d => (
-                                    <div key={d.rank} className="py-2.5 flex justify-between items-center text-xs">
-                                        <div>
-                                            <span className="font-bold text-slate-900">{d.name}</span>
-                                            <span className="text-slate-400 block text-[10px]">{d.sold} portions ordered</span>
+                                    {(!tabData?.details || tabData.details.length === 0) ? (
+                                        <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-500">
+                                            Chưa có hóa đơn thanh toán nào trong khoảng thời gian đã chọn.
                                         </div>
-                                        <span className="font-mono font-bold text-rose-800">{d.revenue}</span>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
-                )}
+                                    ) : (
+                                        <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                                            <table className="w-full text-left text-sm">
+                                                <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                                                    <tr>
+                                                        <th className="px-4 py-3">Ngày</th>
+                                                        <th className="px-4 py-3 text-right">Số hóa đơn</th>
+                                                        <th className="px-4 py-3 text-right">Doanh thu thực tế</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100">
+                                                    {tabData.details.map((row, idx) => (
+                                                        <tr key={idx} className="hover:bg-slate-50/50">
+                                                            <td className="px-4 py-3 font-semibold text-slate-800">{row.date}</td>
+                                                            <td className="px-4 py-3 text-right text-slate-600">{formatNumber(row.orderCount)}</td>
+                                                            <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">{formatVND(row.revenue)}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
 
-                {reportType === 'orders' && (
-                    <div className="space-y-4">
-                        <div>
-                            <h3 className="font-serif text-xl font-bold text-slate-900">Order Statistics</h3>
-                            <p className="text-xs text-slate-500">Order volume and distribution for the selected reporting period</p>
-                        </div>
-                        <div className="grid gap-4 sm:grid-cols-3">
-                            {ORDER_STATUS_STATS.map((row) => (
-                                <div key={row.status} className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
-                                    <span className="text-xs font-bold uppercase tracking-wide text-slate-500">{row.status}</span>
-                                    <div className="mt-2 flex items-end justify-between">
-                                        <span className="text-3xl font-black text-[#081126]">{row.count}</span>
-                                        <span className="text-sm font-semibold text-slate-500">{row.share}</span>
+                                    {tabData?.byPromotion?.length > 0 && (
+                                        <div className="mt-4 space-y-2">
+                                            <h4 className="font-bold text-xs uppercase text-slate-500 tracking-wider">Doanh thu theo mã khuyến mãi</h4>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                {tabData.byPromotion.map((promo, idx) => (
+                                                    <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex justify-between items-center text-xs">
+                                                        <div>
+                                                            <span className="font-bold text-slate-800">{promo.promotionCode}</span>
+                                                            <span className="text-slate-500 block text-[11px]">{promo.promotionName || 'Chương trình ưu đãi'}</span>
+                                                        </div>
+                                                        <div className="text-right">
+                                                            <span className="font-bold text-rose-700">-{formatVND(promo.totalDiscount)}</span>
+                                                            <span className="text-[10px] text-slate-400 block">{promo.usageCount} lượt dùng</span>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* 2. UC-42 & UC-43: DISHES (BEST & WORST SELLERS) */}
+                        {reportType === 'dishes' && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                {/* UC-42: Best Sellers */}
+                                <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
+                                    <h4 className="font-serif font-bold text-emerald-900 text-lg flex items-center gap-2">
+                                        <IconGlyph glyph="🏆" size={18} /> Top 10 Món Bán Chạy Nhất (UC-42)
+                                    </h4>
+                                    {(!tabData?.bestSellers || tabData.bestSellers.length === 0) ? (
+                                        <p className="text-xs text-slate-400 italic py-4">Chưa có dữ liệu bán món trong kỳ này.</p>
+                                    ) : (
+                                        <div className="divide-y divide-slate-200">
+                                            {tabData.bestSellers.map((d, idx) => (
+                                                <div key={d.menuItemID || idx} className="py-2.5 flex justify-between items-center text-xs">
+                                                    <div>
+                                                        <span className="font-bold text-slate-900">
+                                                            {idx + 1}. {d.itemName}
+                                                        </span>
+                                                        <span className="text-slate-400 block text-[10px]">
+                                                            {d.categoryName ? `${d.categoryName} · ` : ''}{formatNumber(d.totalQuantitySold)} phần đã bán ({d.orderCount} lượt gọi)
+                                                        </span>
+                                                    </div>
+                                                    <span className="font-mono font-bold text-emerald-800">{formatVND(d.totalRevenue)}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* UC-43: Worst Sellers */}
+                                <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
+                                    <h4 className="font-serif font-bold text-rose-900 text-lg flex items-center gap-2">
+                                        <IconGlyph glyph="⚠️" size={18} /> Món Bán Chậm / Cần Kích Cầu (UC-43)
+                                    </h4>
+                                    {(!tabData?.worstSellers || tabData.worstSellers.length === 0) ? (
+                                        <p className="text-xs text-slate-400 italic py-4">Không có món ăn nào trong danh sách.</p>
+                                    ) : (
+                                        <div className="divide-y divide-slate-200">
+                                            {tabData.worstSellers.map((d, idx) => (
+                                                <div key={d.menuItemID || idx} className="py-2.5 flex justify-between items-center text-xs">
+                                                    <div>
+                                                        <span className="font-bold text-slate-900">{d.itemName}</span>
+                                                        <span className="text-slate-400 block text-[10px]">
+                                                            {d.categoryName ? `${d.categoryName} · ` : ''}{formatNumber(d.totalQuantitySold)} phần đã bán
+                                                        </span>
+                                                    </div>
+                                                    <span className="font-mono font-bold text-rose-800">{formatVND(d.totalRevenue)}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* 3. UC-44: ORDER STATISTICS */}
+                        {reportType === 'orders' && (
+                            <div className="space-y-6">
+                                <div>
+                                    <h3 className="font-serif text-xl font-bold text-slate-900">Order Statistics</h3>
+                                    <p className="text-xs text-slate-500">Thống kê tổng số lượng đơn, tỷ lệ hoàn thành/hủy và giá trị trung bình</p>
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Tổng số đơn</span>
+                                        <div className="text-2xl font-black text-[#081126] mt-1">{formatNumber(tabData?.totalOrders)}</div>
+                                    </div>
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-xs font-bold uppercase tracking-wide text-emerald-700">Hoàn thành</span>
+                                        <div className="text-2xl font-black text-emerald-800 mt-1">
+                                            {formatNumber(tabData?.completedOrders)}
+                                            <span className="text-xs font-normal text-slate-500 ml-1.5">({tabData?.completionRate}%)</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-xs font-bold uppercase tracking-wide text-rose-600">Đã hủy</span>
+                                        <div className="text-2xl font-black text-rose-700 mt-1">
+                                            {formatNumber(tabData?.cancelledOrders)}
+                                            <span className="text-xs font-normal text-slate-500 ml-1.5">({tabData?.cancellationRate}%)</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                        <span className="text-xs font-bold uppercase tracking-wide text-indigo-700">Giá trị TB/đơn</span>
+                                        <div className="text-xl font-black text-indigo-900 mt-1">{formatVND(tabData?.averageOrderValue)}</div>
                                     </div>
                                 </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
 
-                {reportType === 'tables' && (
-                    <div className="space-y-3 text-xs">
-                        <h3 className="font-serif font-bold text-xl text-slate-900">Table Usage Statistics</h3>
-                        <div className="grid grid-cols-3 gap-4">
-                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
-                                <span className="text-slate-400 font-bold block uppercase text-[10px]">Main Dining Hall Occupancy</span>
-                                <span className="text-2xl font-black text-[#081126] mt-1 block">85%</span>
-                            </div>
-                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
-                                <span className="text-slate-400 font-bold block uppercase text-[10px]">VIP Garden Lounge Occupancy</span>
-                                <span className="text-2xl font-black text-amber-900 mt-1 block">100%</span>
-                            </div>
-                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
-                                <span className="text-slate-400 font-bold block uppercase text-[10px]">Sky Bar Terrace Occupancy</span>
-                                <span className="text-2xl font-black text-indigo-900 mt-1 block">60%</span>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {reportType === 'quantities' && (
-                    <div className="space-y-4">
-                        <div>
-                            <h3 className="font-serif text-xl font-bold text-slate-900">Daily Food Quantity Report</h3>
-                            <p className="text-xs text-slate-500">Portions sold by dish and meal period</p>
-                        </div>
-                        <div className="overflow-x-auto rounded-2xl border border-slate-200">
-                            <table className="w-full min-w-[640px] text-left text-sm">
-                                <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                                    <tr>
-                                        <th className="px-4 py-3">Dish</th>
-                                        <th className="px-4 py-3 text-right">Breakfast</th>
-                                        <th className="px-4 py-3 text-right">Lunch</th>
-                                        <th className="px-4 py-3 text-right">Dinner</th>
-                                        <th className="px-4 py-3 text-right">Total</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                    {DAILY_FOOD_QUANTITIES.map((row) => (
-                                        <tr key={row.dish}>
-                                            <td className="px-4 py-3 font-semibold text-slate-800">{row.dish}</td>
-                                            <td className="px-4 py-3 text-right text-slate-600">{row.breakfast}</td>
-                                            <td className="px-4 py-3 text-right text-slate-600">{row.lunch}</td>
-                                            <td className="px-4 py-3 text-right text-slate-600">{row.dinner}</td>
-                                            <td className="px-4 py-3 text-right font-bold text-[#081126]">{row.total}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                )}
-
-                {reportType === 'service' && (
-                    <div className="space-y-4">
-                        <div>
-                            <h3 className="font-serif text-xl font-bold text-slate-900">Service Status Report</h3>
-                            <p className="text-xs text-slate-500">Current order flow across kitchen and table service</p>
-                        </div>
-                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                            {SERVICE_STATUS_STATS.map((row) => (
-                                <div key={row.status} className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                                    <div>
-                                        <p className="font-bold text-slate-800">{row.status}</p>
-                                        <p className="mt-1 text-xs text-slate-500">{row.detail}</p>
+                                {tabData?.byStatus && tabData.byStatus.length > 0 && (
+                                    <div className="space-y-3">
+                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Phân bố theo trạng thái đơn hàng</h4>
+                                        <div className="grid gap-3 sm:grid-cols-3">
+                                            {tabData.byStatus.map((row) => (
+                                                <div key={row.status} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                                                    <span className="text-xs font-bold uppercase text-slate-600">{row.status}</span>
+                                                    <div className="mt-2 flex items-end justify-between">
+                                                        <span className="text-2xl font-black text-[#081126]">{formatNumber(row.count)}</span>
+                                                        <span className="text-xs font-bold text-slate-500">{row.percentage}%</span>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
                                     </div>
-                                    <span className="rounded-xl bg-white px-3 py-2 text-lg font-black text-[#081126] shadow-sm">{row.count}</span>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
+                                )}
 
-                {reportType === 'staff' && (
-                    <div className="space-y-3 text-xs">
-                        <h3 className="font-serif font-bold text-xl text-slate-900">Employee Service Efficiency Ratings</h3>
-                        <div className="divide-y divide-slate-100">
-                            {[
-                                { name: 'Staff Le Minh', role: 'Head Waiter', rating: 4.9, orders: 42 },
-                                { name: 'Chef Antoine Le', role: 'Executive Chef', rating: 5.0, orders: 86 },
-                                { name: 'Tran Hoang Nam', role: 'Senior Bartender', rating: 4.8, orders: 35 },
-                            ].map((s, idx) => (
-                                <div key={idx} className="py-3 flex justify-between items-center">
-                                    <div>
-                                        <span className="font-bold text-slate-900">{s.name} ({s.role})</span>
-                                        <span className="text-slate-400 block text-[10px]">{s.orders} tables served</span>
+                                {tabData?.peakHours && tabData.peakHours.length > 0 && (
+                                    <div className="space-y-3">
+                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Khung giờ cao điểm (Peak Hours)</h4>
+                                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+                                            {tabData.peakHours.slice(0, 6).map((ph) => (
+                                                <div key={ph.hour} className="bg-slate-50 border border-slate-200 p-3 rounded-xl text-center">
+                                                    <span className="font-mono text-xs font-bold text-slate-500 block">{ph.hour}:00</span>
+                                                    <span className="text-lg font-black text-amber-900 block mt-1">{ph.count} đơn</span>
+                                                </div>
+                                            ))}
+                                        </div>
                                     </div>
-                                    <span className="inline-flex items-center gap-1 font-black text-amber-600 bg-amber-50 px-3 py-1 rounded-full border border-amber-200">{s.rating} <IconGlyph glyph="⭐" size={13} /></span>
+                                )}
+                            </div>
+                        )}
+
+                        {/* 4. UC-45: TABLE OCCUPANCY */}
+                        {reportType === 'tables' && (
+                            <div className="space-y-6">
+                                <div>
+                                    <h3 className="font-serif font-bold text-xl text-slate-900">Table Usage Statistics</h3>
+                                    <p className="text-xs text-slate-500">
+                                        Tổng {tabData?.totalTables || 0} bàn · Tỷ lệ sử dụng trung bình: {tabData?.averageUsageRate || 0}%
+                                    </p>
                                 </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
 
-                {reportType === 'promo' && (
-                    <div className="space-y-3 text-xs">
-                        <h3 className="font-serif font-bold text-xl text-slate-900">Promotion Effectiveness Report</h3>
-                        <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
-                            <div className="flex justify-between">
-                                <span className="font-bold text-slate-800">LUMIERE10 (VIP 10% OFF)</span>
-                                <span className="font-mono text-emerald-700 font-bold">Used 28 times · Sales Generated: 84,000,000 VND</span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="font-bold text-slate-800">AUTUMN500K (500k Voucher)</span>
-                                <span className="font-mono text-emerald-700 font-bold">Used 12 times · Sales Generated: 42,000,000 VND</span>
-                            </div>
-                        </div>
-                    </div>
-                )}
+                                {tabData?.byArea && tabData.byArea.length > 0 && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                        {tabData.byArea.map((area) => (
+                                            <div key={area.areaID} className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                                <span className="text-slate-400 font-bold block uppercase text-[10px]">{area.areaName}</span>
+                                                <div className="text-2xl font-black text-[#081126] mt-1">{formatNumber(area.totalUsageTimes)} lượt dùng</div>
+                                                <span className="text-xs text-slate-500 mt-1 block">
+                                                    {area.totalTables} bàn · Doanh thu: {formatVND(area.totalRevenue)}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
 
+                                {(!tabData?.tableDetails || tabData.tableDetails.length === 0) ? (
+                                    <p className="text-xs text-slate-400 italic">Chưa có dữ liệu sử dụng bàn trong khoảng thời gian này.</p>
+                                ) : (
+                                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                                        <table className="w-full text-left text-sm">
+                                            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                                                <tr>
+                                                    <th className="px-4 py-3">Tên bàn</th>
+                                                    <th className="px-4 py-3">Khu vực</th>
+                                                    <th className="px-4 py-3 text-right">Sức chứa</th>
+                                                    <th className="px-4 py-3 text-right">Số lượt dùng</th>
+                                                    <th className="px-4 py-3 text-right">Tỷ lệ sử dụng</th>
+                                                    <th className="px-4 py-3 text-right">Tổng doanh thu</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {tabData.tableDetails.map((t) => (
+                                                    <tr key={t.tableID} className="hover:bg-slate-50/50">
+                                                        <td className="px-4 py-3 font-semibold text-slate-800">{t.tableName}</td>
+                                                        <td className="px-4 py-3 text-slate-600">{t.areaName || '-'}</td>
+                                                        <td className="px-4 py-3 text-right text-slate-600">{t.capacity} chỗ</td>
+                                                        <td className="px-4 py-3 text-right text-slate-800 font-bold">{formatNumber(t.totalUsageTimes)}</td>
+                                                        <td className="px-4 py-3 text-right text-indigo-700 font-bold">{t.usageRate}%</td>
+                                                        <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">{formatVND(t.totalRevenue)}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* 5. UC-46: DAILY FOOD QUANTITY */}
+                        {reportType === 'quantities' && (
+                            <div className="space-y-4">
+                                <div>
+                                    <h3 className="font-serif text-xl font-bold text-slate-900">Daily Food Quantity Report</h3>
+                                    <p className="text-xs text-slate-500">
+                                        Số lượng món ăn theo ngày ({tabData?.date ? tabData.date.slice(0, 10) : dateRange}): tồn kho, đã bán và tỉ lệ tiêu thụ
+                                    </p>
+                                </div>
+
+                                {(!tabData?.items || tabData.items.length === 0) ? (
+                                    <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-500">
+                                        Không có dữ liệu tồn kho hoặc món bán ra trong ngày này.
+                                    </div>
+                                ) : (
+                                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                                        <table className="w-full min-w-[640px] text-left text-sm">
+                                            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                                                <tr>
+                                                    <th className="px-4 py-3">Món ăn</th>
+                                                    <th className="px-4 py-3">Danh mục</th>
+                                                    <th className="px-4 py-3 text-right">Số lượng đầu ngày</th>
+                                                    <th className="px-4 py-3 text-right">Đã bán</th>
+                                                    <th className="px-4 py-3 text-right">Còn lại</th>
+                                                    <th className="px-4 py-3 text-right">Tỷ lệ bán</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {tabData.items.map((row) => (
+                                                    <tr key={row.menuItemID} className="hover:bg-slate-50/50">
+                                                        <td className="px-4 py-3 font-semibold text-slate-800">{row.itemName}</td>
+                                                        <td className="px-4 py-3 text-slate-500 text-xs">{row.categoryName || '-'}</td>
+                                                        <td className="px-4 py-3 text-right text-slate-600">{formatNumber(row.initialQuantity)}</td>
+                                                        <td className="px-4 py-3 text-right font-bold text-emerald-700">{formatNumber(row.soldQuantity)}</td>
+                                                        <td className="px-4 py-3 text-right text-slate-600">{formatNumber(row.remainingQuantity)}</td>
+                                                        <td className="px-4 py-3 text-right font-bold text-[#081126]">{row.soldRate}%</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* 6. UC-47: SERVICE STATUS REPORT */}
+                        {reportType === 'service' && (
+                            <div className="space-y-6">
+                                <div>
+                                    <h3 className="font-serif text-xl font-bold text-slate-900">Service Status Report</h3>
+                                    <p className="text-xs text-slate-500">Tiến độ phục vụ và tình trạng chế biến chi tiết từng món gọi</p>
+                                </div>
+
+                                {tabData?.statusSummary && Object.keys(tabData.statusSummary).length > 0 && (
+                                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                        {Object.entries(tabData.statusSummary).map(([status, count]) => (
+                                            <div key={status} className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                                                <p className="font-bold text-slate-800 text-xs">{status}</p>
+                                                <span className="rounded-xl bg-white px-3 py-1.5 text-base font-black text-[#081126] shadow-sm">
+                                                    {formatNumber(count)}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {(!tabData?.details || tabData.details.length === 0) ? (
+                                    <p className="text-xs text-slate-400 italic">Chưa có món nào được gọi trong khoảng thời gian này.</p>
+                                ) : (
+                                    <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-96">
+                                        <table className="w-full text-left text-sm">
+                                            <thead className="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0">
+                                                <tr>
+                                                    <th className="px-4 py-3">Thời gian gọi</th>
+                                                    <th className="px-4 py-3">Tên món</th>
+                                                    <th className="px-4 py-3 text-right">Số lượng</th>
+                                                    <th className="px-4 py-3">Trạng thái</th>
+                                                    <th className="px-4 py-3">Ghi chú</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {tabData.details.map((d) => (
+                                                    <tr key={d.orderDetailID} className="hover:bg-slate-50/50 text-xs">
+                                                        <td className="px-4 py-3 font-mono text-slate-500">{formatDateTime(d.orderTime)}</td>
+                                                        <td className="px-4 py-3 font-bold text-slate-800">{d.itemName}</td>
+                                                        <td className="px-4 py-3 text-right font-bold text-[#081126]">{d.quantity}</td>
+                                                        <td className="px-4 py-3">
+                                                            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-200">
+                                                                {d.status}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-4 py-3 text-slate-400 italic">{d.note || '-'}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* 7. UC-48: EMPLOYEE PERFORMANCE REPORT */}
+                        {reportType === 'staff' && (
+                            <div className="space-y-4">
+                                <div>
+                                    <h3 className="font-serif font-bold text-xl text-slate-900">Employee Performance Report</h3>
+                                    <p className="text-xs text-slate-500">Hiệu suất phục vụ, số đơn hoàn thành và doanh thu theo từng nhân viên</p>
+                                </div>
+
+                                {(!tabData?.employees || tabData.employees.length === 0) ? (
+                                    <p className="text-xs text-slate-400 italic py-4">Chưa có thông tin nhân viên trong hệ thống.</p>
+                                ) : (
+                                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                                        <table className="w-full text-left text-sm">
+                                            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                                                <tr>
+                                                    <th className="px-4 py-3">Nhân viên</th>
+                                                    <th className="px-4 py-3">Vị trí / Bộ phận</th>
+                                                    <th className="px-4 py-3 text-right">Tổng đơn</th>
+                                                    <th className="px-4 py-3 text-right">Hoàn thành</th>
+                                                    <th className="px-4 py-3 text-right">Đã hủy</th>
+                                                    <th className="px-4 py-3 text-right">Số ca làm</th>
+                                                    <th className="px-4 py-3 text-right">Doanh thu tạo ra</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {tabData.employees.map((emp) => (
+                                                    <tr key={emp.employeeID} className="hover:bg-slate-50/50">
+                                                        <td className="px-4 py-3 font-semibold text-slate-800">{emp.fullName}</td>
+                                                        <td className="px-4 py-3 text-xs text-slate-500">
+                                                            {emp.roleName || '-'} {emp.departmentName ? `(${emp.departmentName})` : ''}
+                                                        </td>
+                                                        <td className="px-4 py-3 text-right font-bold text-[#081126]">{formatNumber(emp.totalOrders)}</td>
+                                                        <td className="px-4 py-3 text-right font-bold text-emerald-700">{formatNumber(emp.completedOrders)}</td>
+                                                        <td className="px-4 py-3 text-right text-rose-600">{formatNumber(emp.cancelledOrders)}</td>
+                                                        <td className="px-4 py-3 text-right text-slate-600">{formatNumber(emp.shiftsWorked)} ca</td>
+                                                        <td className="px-4 py-3 text-right font-mono font-bold text-emerald-800">{formatVND(emp.totalRevenue)}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* 8. UC-49: PROMOTION EFFECTIVENESS REPORT */}
+                        {reportType === 'promo' && (
+                            <div className="space-y-4">
+                                <div>
+                                    <h3 className="font-serif font-bold text-xl text-slate-900">Promotion Effectiveness Report</h3>
+                                    <p className="text-xs text-slate-500">Đánh giá hiệu quả các chương trình ưu đãi, số lượt áp dụng và doanh thu kích cầu</p>
+                                </div>
+
+                                {(!tabData?.promotions || tabData.promotions.length === 0) ? (
+                                    <p className="text-xs text-slate-400 italic py-4">Chưa có chương trình khuyến mãi nào được tạo.</p>
+                                ) : (
+                                    <div className="grid gap-4 sm:grid-cols-2">
+                                        {tabData.promotions.map((promo) => (
+                                            <div key={promo.promotionID} className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
+                                                <div className="flex justify-between items-start">
+                                                    <div>
+                                                        <span className="font-black text-sm text-[#081126]">{promo.code}</span>
+                                                        <p className="text-xs text-slate-600 mt-0.5">{promo.promotionName}</p>
+                                                    </div>
+                                                    <span className="bg-amber-100 text-amber-900 text-[10px] font-bold px-2.5 py-1 rounded-full">
+                                                        {promo.discountType === 'Percentage' ? `Giảm ${promo.discountValue}%` : `Giảm ${formatVND(promo.discountValue)}`}
+                                                    </span>
+                                                </div>
+
+                                                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-xs">
+                                                    <div>
+                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Số lượt dùng</span>
+                                                        <span className="font-bold text-slate-800 text-sm mt-0.5 block">{formatNumber(promo.usageCount)}</span>
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Tổng giảm</span>
+                                                        <span className="font-bold text-rose-700 text-sm mt-0.5 block">{formatVND(promo.totalDiscountGiven)}</span>
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Doanh thu thu về</span>
+                                                        <span className="font-bold text-emerald-700 text-sm mt-0.5 block">{formatVND(promo.totalRevenueGenerated)}</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </>
+                )}
             </div>
 
         </div>
