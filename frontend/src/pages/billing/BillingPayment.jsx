@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import QRCode from 'qrcode';
 import IconGlyph from '../../components/common/IconGlyph';
 import { useAuth } from '../../context/AuthContext';
@@ -15,6 +16,7 @@ const RESTAURANT_PAYMENT_CONFIG = {
 };
 
 export default function BillingPayment() {
+    const navigate = useNavigate();
     const { currentUser } = useAuth();
     const [activeTab, setActiveTab] = useState('pending');
     const [pendingOrders, setPendingOrders] = useState([]);
@@ -595,6 +597,15 @@ export default function BillingPayment() {
                             </button>
                             <button
                                 onClick={() => {
+                                    setShowDetailModal(false);
+                                    navigate(`/feedback?billId=${selectedBillDetail.billID}&tableName=${encodeURIComponent(selectedBillDetail.tableName || '')}`);
+                                }}
+                                className="px-5 py-2.5 bg-amber-500 text-slate-950 hover:bg-amber-400 font-bold uppercase text-xs rounded-xl cursor-pointer flex items-center gap-1.5 shadow"
+                            >
+                                <IconGlyph glyph="⭐" size={14} /> Gửi Feedback
+                            </button>
+                            <button
+                                onClick={() => {
                                     setReceiptData({
                                         billID: selectedBillDetail.billID,
                                         transactionNo: selectedBillDetail.transactionNo,
@@ -684,6 +695,16 @@ export default function BillingPayment() {
                                 <IconGlyph glyph="🖨️" size={14} /> In / Xuất PDF
                             </button>
                         </div>
+
+                        <button
+                            onClick={() => {
+                                setShowReceiptModal(false);
+                                navigate(`/feedback?billId=${receiptData.billID}&tableName=${encodeURIComponent(receiptData.tableName || '')}`);
+                            }}
+                            className="w-full mt-3 py-3 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 text-slate-950 font-black rounded-xl shadow-lg hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer uppercase text-xs tracking-wider"
+                        >
+                            <IconGlyph glyph="⭐" size={16} /> Đánh giá trải nghiệm bữa ăn (Feedback)
+                        </button>
                     </div>
                 </div>
             )}
