@@ -19,16 +19,16 @@ const formatVND = (value) => {
 };
 
 const formatNumber = (value) => {
-    return new Intl.NumberFormat('vi-VN').format(Number(value) || 0);
+    return new Intl.NumberFormat('en-US').format(Number(value) || 0);
 };
 
 const formatDateTime = (isoString) => {
     if (!isoString) return '-';
     const date = new Date(isoString);
     if (isNaN(date.getTime())) return isoString;
-    return date.toLocaleString('vi-VN', {
+    return date.toLocaleString('en-US', {
         year: 'numeric',
-        month: '2-digit',
+        month: 'short',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
@@ -135,7 +135,7 @@ export default function AnalyticsDashboard() {
             setTabData(data);
         } catch (err) {
             console.error(`Failed to load ${reportType} report:`, err);
-            setTabError(err.message || 'Không thể tải dữ liệu báo cáo từ máy chủ.');
+            setTabError(err.message || 'Unable to retrieve report data from server.');
         } finally {
             setTabLoading(false);
         }
@@ -167,10 +167,10 @@ export default function AnalyticsDashboard() {
             link.click();
             link.remove();
             setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-            showToast('Đã tải xuống file CSV thành công!');
+            showToast('Report CSV file downloaded successfully!');
         } catch (err) {
             console.error('Export report error:', err);
-            showToast('Lỗi xuất báo cáo: ' + (err.message || 'Vui lòng thử lại.'));
+            showToast('Export failed: ' + (err.message || 'Please try again.'));
         } finally {
             setExporting(false);
         }
@@ -192,13 +192,12 @@ export default function AnalyticsDashboard() {
                 <div className="absolute top-0 right-0 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
                 <div className="relative z-10">
                     <span className="text-[10px] font-black uppercase text-[#DCC8A8] tracking-[0.3em]">
-                        ✦ EXECUTIVE BUSINESS INTELLIGENCE ✦
                     </span>
                     <h1 className="text-3xl sm:text-4xl font-serif font-bold text-[#F5F2EA] mt-1">
                         Business Dashboard & Reporting
                     </h1>
                     <p className="text-xs text-[#8995AD] mt-1.5">
-                        Dữ liệu thời gian thực: doanh thu, món bán chạy/chậm, đơn hàng, hiệu suất bàn và nhân viên.
+                        Real-time restaurant metrics: sales revenue, dish leaderboards, order statistics, and operational efficiency.
                     </p>
                 </div>
 
@@ -208,7 +207,7 @@ export default function AnalyticsDashboard() {
                     className="relative z-10 px-5 py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-2xl shadow-lg hover:scale-105 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
                 >
                     <IconGlyph glyph="📥" size={15} />
-                    {exporting ? 'Đang xuất CSV...' : 'Export Report (CSV)'}
+                    {exporting ? 'Exporting CSV...' : 'Export Report (CSV)'}
                 </button>
             </div>
 
@@ -216,27 +215,27 @@ export default function AnalyticsDashboard() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
                 {[
                     {
-                        label: 'Doanh thu hôm nay',
+                        label: "Today's Revenue",
                         val: dashboardLoading ? '...' : formatVND(dashboard?.todayRevenue),
-                        sub: dashboardLoading ? 'Đang cập nhật...' : `${formatNumber(dashboard?.todayOrders)} đơn đã thanh toán`,
+                        sub: dashboardLoading ? 'Updating...' : `${formatNumber(dashboard?.todayOrders)} completed bills`,
                         color: 'text-[#081126]',
                     },
                     {
-                        label: 'Doanh thu tháng này',
+                        label: 'Monthly Revenue',
                         val: dashboardLoading ? '...' : formatVND(dashboard?.monthRevenue),
-                        sub: dashboardLoading ? 'Đang cập nhật...' : `${formatNumber(dashboard?.monthOrders)} đơn trong tháng`,
+                        sub: dashboardLoading ? 'Updating...' : `${formatNumber(dashboard?.monthOrders)} orders this month`,
                         color: 'text-amber-900',
                     },
                     {
-                        label: 'Đặt bàn hôm nay',
+                        label: "Today's Reservations",
                         val: dashboardLoading ? '...' : formatNumber(dashboard?.todayReservations),
-                        sub: dashboard ? `Đánh giá TB: ${dashboard.averageRating} / 5.0 ⭐` : 'Lượt đặt hôm nay',
+                        sub: dashboard ? `Avg rating: ${dashboard.averageRating} / 5.0 ⭐` : "Bookings today",
                         color: 'text-emerald-700',
                     },
                     {
-                        label: 'Bàn đang phục vụ',
+                        label: 'Active Tables',
                         val: dashboardLoading ? '...' : `${dashboard?.activeTables || 0} / ${dashboard?.totalTables || 0}`,
-                        sub: dashboard?.totalTables ? `Công suất bàn: ${Math.round(((dashboard.activeTables || 0) * 100) / dashboard.totalTables)}%` : 'Bàn đang sử dụng',
+                        sub: dashboard?.totalTables ? `Occupancy: ${Math.round(((dashboard.activeTables || 0) * 100) / dashboard.totalTables)}%` : 'Tables currently serving',
                         color: 'text-indigo-900',
                     },
                 ].map((kpi, idx) => (
@@ -256,11 +255,10 @@ export default function AnalyticsDashboard() {
                             <button
                                 key={t.id}
                                 onClick={() => setReportType(t.id)}
-                                className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer border whitespace-nowrap ${
-                                    reportType === t.id
+                                className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer border whitespace-nowrap ${reportType === t.id
                                         ? 'bg-[#081126] text-[#DCC8A8] border-[#DCC8A8]'
                                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                                }`}
+                                    }`}
                             >
                                 <IconGlyph glyph={t.icon} size={14} /> {t.label}
                             </button>
@@ -268,16 +266,16 @@ export default function AnalyticsDashboard() {
                     </div>
 
                     <div className="flex items-center gap-2 self-end sm:self-auto">
-                        <span className="text-xs font-bold text-slate-400">Kỳ báo cáo:</span>
+                        <span className="text-xs font-bold text-slate-400">Reporting Period:</span>
                         <select
                             value={dateRange}
                             onChange={(e) => setDateRange(e.target.value)}
                             className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 cursor-pointer"
                         >
-                            <option value="Today">Hôm nay (Today)</option>
-                            <option value="ThisWeek">7 ngày qua (This Week)</option>
-                            <option value="ThisMonth">Tháng này (This Month)</option>
-                            <option value="ThisYear">Năm nay (This Year)</option>
+                            <option value="Today">Today</option>
+                            <option value="ThisWeek">This Week (Last 7 Days)</option>
+                            <option value="ThisMonth">This Month</option>
+                            <option value="ThisYear">This Year</option>
                         </select>
                     </div>
                 </div>
@@ -286,20 +284,20 @@ export default function AnalyticsDashboard() {
                 {tabLoading && (
                     <div className="py-16 text-center">
                         <div className="inline-block w-8 h-8 border-4 border-amber-300 border-t-[#081126] rounded-full animate-spin mb-3"></div>
-                        <p className="text-xs font-bold text-slate-500">Đang truy vấn dữ liệu từ cơ sở dữ liệu...</p>
+                        <p className="text-xs font-bold text-slate-500">Querying real-time reporting data from database...</p>
                     </div>
                 )}
 
                 {/* ERROR STATE */}
                 {!tabLoading && tabError && (
                     <div className="p-6 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs">
-                        <p className="font-bold">⚠️ Có lỗi xảy ra khi tải báo cáo:</p>
+                        <p className="font-bold">⚠️ An error occurred while retrieving report data:</p>
                         <p className="mt-1">{tabError}</p>
                         <button
                             onClick={loadTabData}
                             className="mt-3 px-3 py-1.5 bg-rose-600 text-white font-bold rounded-lg hover:bg-rose-700 transition"
                         >
-                            Thử lại
+                            Retry
                         </button>
                     </div>
                 )}
@@ -312,25 +310,25 @@ export default function AnalyticsDashboard() {
                             <div className="space-y-6">
                                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Thực thu (Net Revenue)</span>
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Net Revenue</span>
                                         <span className="text-xl font-black text-[#081126] mt-1 block">
                                             {formatVND(tabData?.netRevenue)}
                                         </span>
                                     </div>
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Tổng số hóa đơn</span>
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Orders / Bills</span>
                                         <span className="text-xl font-black text-emerald-800 mt-1 block">
                                             {formatNumber(tabData?.totalOrders)}
                                         </span>
                                     </div>
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Giá trị TB / Hóa đơn</span>
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Average Order Value</span>
                                         <span className="text-xl font-black text-amber-900 mt-1 block">
                                             {formatVND(tabData?.averageOrderValue)}
                                         </span>
                                     </div>
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Tổng chiết khấu (Khuyến mãi)</span>
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Discounts Given</span>
                                         <span className="text-xl font-black text-rose-800 mt-1 block">
                                             {formatVND(tabData?.totalDiscount)}
                                         </span>
@@ -340,23 +338,23 @@ export default function AnalyticsDashboard() {
                                 <div className="space-y-3">
                                     <div className="flex justify-between items-center">
                                         <div>
-                                            <h3 className="font-serif font-bold text-xl text-slate-900">Chi tiết doanh thu theo ngày</h3>
-                                            <p className="text-xs text-slate-500">Phân bổ doanh thu và lượng hóa đơn theo thời gian thực</p>
+                                            <h3 className="font-serif font-bold text-xl text-slate-900">Daily Revenue Breakdown</h3>
+                                            <p className="text-xs text-slate-500">Real-time sales distribution and order volumes by date</p>
                                         </div>
                                     </div>
 
                                     {(!tabData?.details || tabData.details.length === 0) ? (
                                         <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-500">
-                                            Chưa có hóa đơn thanh toán nào trong khoảng thời gian đã chọn.
+                                            No paid bills recorded in this time range.
                                         </div>
                                     ) : (
                                         <div className="overflow-x-auto rounded-2xl border border-slate-200">
                                             <table className="w-full text-left text-sm">
                                                 <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                                                     <tr>
-                                                        <th className="px-4 py-3">Ngày</th>
-                                                        <th className="px-4 py-3 text-right">Số hóa đơn</th>
-                                                        <th className="px-4 py-3 text-right">Doanh thu thực tế</th>
+                                                        <th className="px-4 py-3">Date</th>
+                                                        <th className="px-4 py-3 text-right">Paid Bills</th>
+                                                        <th className="px-4 py-3 text-right">Actual Revenue</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100">
@@ -374,17 +372,17 @@ export default function AnalyticsDashboard() {
 
                                     {tabData?.byPromotion?.length > 0 && (
                                         <div className="mt-4 space-y-2">
-                                            <h4 className="font-bold text-xs uppercase text-slate-500 tracking-wider">Doanh thu theo mã khuyến mãi</h4>
+                                            <h4 className="font-bold text-xs uppercase text-slate-500 tracking-wider">Revenue & Discounts by Promotion</h4>
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                                 {tabData.byPromotion.map((promo, idx) => (
                                                     <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex justify-between items-center text-xs">
                                                         <div>
                                                             <span className="font-bold text-slate-800">{promo.promotionCode}</span>
-                                                            <span className="text-slate-500 block text-[11px]">{promo.promotionName || 'Chương trình ưu đãi'}</span>
+                                                            <span className="text-slate-500 block text-[11px]">{promo.promotionName || 'Special Offer'}</span>
                                                         </div>
                                                         <div className="text-right">
                                                             <span className="font-bold text-rose-700">-{formatVND(promo.totalDiscount)}</span>
-                                                            <span className="text-[10px] text-slate-400 block">{promo.usageCount} lượt dùng</span>
+                                                            <span className="text-[10px] text-slate-400 block">{promo.usageCount} uses</span>
                                                         </div>
                                                     </div>
                                                 ))}
@@ -401,10 +399,10 @@ export default function AnalyticsDashboard() {
                                 {/* UC-42: Best Sellers */}
                                 <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
                                     <h4 className="font-serif font-bold text-emerald-900 text-lg flex items-center gap-2">
-                                        <IconGlyph glyph="🏆" size={18} /> Top 10 Món Bán Chạy Nhất (UC-42)
+                                        <IconGlyph glyph="🏆" size={18} /> Top 10 Best-Selling Dishes (UC-42)
                                     </h4>
                                     {(!tabData?.bestSellers || tabData.bestSellers.length === 0) ? (
-                                        <p className="text-xs text-slate-400 italic py-4">Chưa có dữ liệu bán món trong kỳ này.</p>
+                                        <p className="text-xs text-slate-400 italic py-4">No dish sales recorded in this period.</p>
                                     ) : (
                                         <div className="divide-y divide-slate-200">
                                             {tabData.bestSellers.map((d, idx) => (
@@ -414,7 +412,7 @@ export default function AnalyticsDashboard() {
                                                             {idx + 1}. {d.itemName}
                                                         </span>
                                                         <span className="text-slate-400 block text-[10px]">
-                                                            {d.categoryName ? `${d.categoryName} · ` : ''}{formatNumber(d.totalQuantitySold)} phần đã bán ({d.orderCount} lượt gọi)
+                                                            {d.categoryName ? `${d.categoryName} · ` : ''}{formatNumber(d.totalQuantitySold)} portions sold ({d.orderCount} orders)
                                                         </span>
                                                     </div>
                                                     <span className="font-mono font-bold text-emerald-800">{formatVND(d.totalRevenue)}</span>
@@ -427,10 +425,10 @@ export default function AnalyticsDashboard() {
                                 {/* UC-43: Worst Sellers */}
                                 <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
                                     <h4 className="font-serif font-bold text-rose-900 text-lg flex items-center gap-2">
-                                        <IconGlyph glyph="⚠️" size={18} /> Món Bán Chậm / Cần Kích Cầu (UC-43)
+                                        <IconGlyph glyph="⚠️" size={18} /> Lowest-Selling Dishes (Needs Promotion) (UC-43)
                                     </h4>
                                     {(!tabData?.worstSellers || tabData.worstSellers.length === 0) ? (
-                                        <p className="text-xs text-slate-400 italic py-4">Không có món ăn nào trong danh sách.</p>
+                                        <p className="text-xs text-slate-400 italic py-4">No dishes found.</p>
                                     ) : (
                                         <div className="divide-y divide-slate-200">
                                             {tabData.worstSellers.map((d, idx) => (
@@ -438,7 +436,7 @@ export default function AnalyticsDashboard() {
                                                     <div>
                                                         <span className="font-bold text-slate-900">{d.itemName}</span>
                                                         <span className="text-slate-400 block text-[10px]">
-                                                            {d.categoryName ? `${d.categoryName} · ` : ''}{formatNumber(d.totalQuantitySold)} phần đã bán
+                                                            {d.categoryName ? `${d.categoryName} · ` : ''}{formatNumber(d.totalQuantitySold)} portions sold
                                                         </span>
                                                     </div>
                                                     <span className="font-mono font-bold text-rose-800">{formatVND(d.totalRevenue)}</span>
@@ -454,38 +452,38 @@ export default function AnalyticsDashboard() {
                         {reportType === 'orders' && (
                             <div className="space-y-6">
                                 <div>
-                                    <h3 className="font-serif text-xl font-bold text-slate-900">Order Statistics</h3>
-                                    <p className="text-xs text-slate-500">Thống kê tổng số lượng đơn, tỷ lệ hoàn thành/hủy và giá trị trung bình</p>
+                                    <h3 className="font-serif text-xl font-bold text-slate-900">Order Statistics (UC-44)</h3>
+                                    <p className="text-xs text-slate-500">Order volumes, completion and cancellation rates, and average ticket values</p>
                                 </div>
 
                                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Tổng số đơn</span>
+                                        <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Total Orders</span>
                                         <div className="text-2xl font-black text-[#081126] mt-1">{formatNumber(tabData?.totalOrders)}</div>
                                     </div>
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-xs font-bold uppercase tracking-wide text-emerald-700">Hoàn thành</span>
+                                        <span className="text-xs font-bold uppercase tracking-wide text-emerald-700">Completed</span>
                                         <div className="text-2xl font-black text-emerald-800 mt-1">
                                             {formatNumber(tabData?.completedOrders)}
                                             <span className="text-xs font-normal text-slate-500 ml-1.5">({tabData?.completionRate}%)</span>
                                         </div>
                                     </div>
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-xs font-bold uppercase tracking-wide text-rose-600">Đã hủy</span>
+                                        <span className="text-xs font-bold uppercase tracking-wide text-rose-600">Cancelled</span>
                                         <div className="text-2xl font-black text-rose-700 mt-1">
                                             {formatNumber(tabData?.cancelledOrders)}
                                             <span className="text-xs font-normal text-slate-500 ml-1.5">({tabData?.cancellationRate}%)</span>
                                         </div>
                                     </div>
                                     <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                                        <span className="text-xs font-bold uppercase tracking-wide text-indigo-700">Giá trị TB/đơn</span>
+                                        <span className="text-xs font-bold uppercase tracking-wide text-indigo-700">Avg Ticket Value</span>
                                         <div className="text-xl font-black text-indigo-900 mt-1">{formatVND(tabData?.averageOrderValue)}</div>
                                     </div>
                                 </div>
 
                                 {tabData?.byStatus && tabData.byStatus.length > 0 && (
                                     <div className="space-y-3">
-                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Phân bố theo trạng thái đơn hàng</h4>
+                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Distribution by Order Status</h4>
                                         <div className="grid gap-3 sm:grid-cols-3">
                                             {tabData.byStatus.map((row) => (
                                                 <div key={row.status} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
@@ -502,12 +500,12 @@ export default function AnalyticsDashboard() {
 
                                 {tabData?.peakHours && tabData.peakHours.length > 0 && (
                                     <div className="space-y-3">
-                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Khung giờ cao điểm (Peak Hours)</h4>
+                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Peak Dining Hours</h4>
                                         <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
                                             {tabData.peakHours.slice(0, 6).map((ph) => (
                                                 <div key={ph.hour} className="bg-slate-50 border border-slate-200 p-3 rounded-xl text-center">
                                                     <span className="font-mono text-xs font-bold text-slate-500 block">{ph.hour}:00</span>
-                                                    <span className="text-lg font-black text-amber-900 block mt-1">{ph.count} đơn</span>
+                                                    <span className="text-lg font-black text-amber-900 block mt-1">{ph.count} orders</span>
                                                 </div>
                                             ))}
                                         </div>
@@ -520,9 +518,9 @@ export default function AnalyticsDashboard() {
                         {reportType === 'tables' && (
                             <div className="space-y-6">
                                 <div>
-                                    <h3 className="font-serif font-bold text-xl text-slate-900">Table Usage Statistics</h3>
+                                    <h3 className="font-serif font-bold text-xl text-slate-900">Table Usage Statistics (UC-45)</h3>
                                     <p className="text-xs text-slate-500">
-                                        Tổng {tabData?.totalTables || 0} bàn · Tỷ lệ sử dụng trung bình: {tabData?.averageUsageRate || 0}%
+                                        Total {tabData?.totalTables || 0} tables · Average utilization rate: {tabData?.averageUsageRate || 0}%
                                     </p>
                                 </div>
 
@@ -531,9 +529,9 @@ export default function AnalyticsDashboard() {
                                         {tabData.byArea.map((area) => (
                                             <div key={area.areaID} className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
                                                 <span className="text-slate-400 font-bold block uppercase text-[10px]">{area.areaName}</span>
-                                                <div className="text-2xl font-black text-[#081126] mt-1">{formatNumber(area.totalUsageTimes)} lượt dùng</div>
+                                                <div className="text-2xl font-black text-[#081126] mt-1">{formatNumber(area.totalUsageTimes)} uses</div>
                                                 <span className="text-xs text-slate-500 mt-1 block">
-                                                    {area.totalTables} bàn · Doanh thu: {formatVND(area.totalRevenue)}
+                                                    {area.totalTables} tables · Revenue: {formatVND(area.totalRevenue)}
                                                 </span>
                                             </div>
                                         ))}
@@ -541,18 +539,18 @@ export default function AnalyticsDashboard() {
                                 )}
 
                                 {(!tabData?.tableDetails || tabData.tableDetails.length === 0) ? (
-                                    <p className="text-xs text-slate-400 italic">Chưa có dữ liệu sử dụng bàn trong khoảng thời gian này.</p>
+                                    <p className="text-xs text-slate-400 italic">No table utilization recorded in this period.</p>
                                 ) : (
                                     <div className="overflow-x-auto rounded-2xl border border-slate-200">
                                         <table className="w-full text-left text-sm">
                                             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                                                 <tr>
-                                                    <th className="px-4 py-3">Tên bàn</th>
-                                                    <th className="px-4 py-3">Khu vực</th>
-                                                    <th className="px-4 py-3 text-right">Sức chứa</th>
-                                                    <th className="px-4 py-3 text-right">Số lượt dùng</th>
-                                                    <th className="px-4 py-3 text-right">Tỷ lệ sử dụng</th>
-                                                    <th className="px-4 py-3 text-right">Tổng doanh thu</th>
+                                                    <th className="px-4 py-3">Table</th>
+                                                    <th className="px-4 py-3">Dining Area</th>
+                                                    <th className="px-4 py-3 text-right">Capacity</th>
+                                                    <th className="px-4 py-3 text-right">Usage Count</th>
+                                                    <th className="px-4 py-3 text-right">Utilization</th>
+                                                    <th className="px-4 py-3 text-right">Generated Revenue</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
@@ -560,7 +558,7 @@ export default function AnalyticsDashboard() {
                                                     <tr key={t.tableID} className="hover:bg-slate-50/50">
                                                         <td className="px-4 py-3 font-semibold text-slate-800">{t.tableName}</td>
                                                         <td className="px-4 py-3 text-slate-600">{t.areaName || '-'}</td>
-                                                        <td className="px-4 py-3 text-right text-slate-600">{t.capacity} chỗ</td>
+                                                        <td className="px-4 py-3 text-right text-slate-600">{t.capacity} seats</td>
                                                         <td className="px-4 py-3 text-right text-slate-800 font-bold">{formatNumber(t.totalUsageTimes)}</td>
                                                         <td className="px-4 py-3 text-right text-indigo-700 font-bold">{t.usageRate}%</td>
                                                         <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">{formatVND(t.totalRevenue)}</td>
@@ -577,27 +575,27 @@ export default function AnalyticsDashboard() {
                         {reportType === 'quantities' && (
                             <div className="space-y-4">
                                 <div>
-                                    <h3 className="font-serif text-xl font-bold text-slate-900">Daily Food Quantity Report</h3>
+                                    <h3 className="font-serif text-xl font-bold text-slate-900">Daily Food Quantity Report (UC-46)</h3>
                                     <p className="text-xs text-slate-500">
-                                        Số lượng món ăn theo ngày ({tabData?.date ? tabData.date.slice(0, 10) : dateRange}): tồn kho, đã bán và tỉ lệ tiêu thụ
+                                        Daily portion tracking ({tabData?.date ? tabData.date.slice(0, 10) : dateRange}): starting inventory, portions sold, and consumption rate
                                     </p>
                                 </div>
 
                                 {(!tabData?.items || tabData.items.length === 0) ? (
                                     <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-500">
-                                        Không có dữ liệu tồn kho hoặc món bán ra trong ngày này.
+                                        No inventory or portion sales data found for this date.
                                     </div>
                                 ) : (
                                     <div className="overflow-x-auto rounded-2xl border border-slate-200">
                                         <table className="w-full min-w-[640px] text-left text-sm">
                                             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                                                 <tr>
-                                                    <th className="px-4 py-3">Món ăn</th>
-                                                    <th className="px-4 py-3">Danh mục</th>
-                                                    <th className="px-4 py-3 text-right">Số lượng đầu ngày</th>
-                                                    <th className="px-4 py-3 text-right">Đã bán</th>
-                                                    <th className="px-4 py-3 text-right">Còn lại</th>
-                                                    <th className="px-4 py-3 text-right">Tỷ lệ bán</th>
+                                                    <th className="px-4 py-3">Dish</th>
+                                                    <th className="px-4 py-3">Category</th>
+                                                    <th className="px-4 py-3 text-right">Initial Stock</th>
+                                                    <th className="px-4 py-3 text-right">Sold</th>
+                                                    <th className="px-4 py-3 text-right">Remaining</th>
+                                                    <th className="px-4 py-3 text-right">Sales Rate</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
@@ -622,8 +620,8 @@ export default function AnalyticsDashboard() {
                         {reportType === 'service' && (
                             <div className="space-y-6">
                                 <div>
-                                    <h3 className="font-serif text-xl font-bold text-slate-900">Service Status Report</h3>
-                                    <p className="text-xs text-slate-500">Tiến độ phục vụ và tình trạng chế biến chi tiết từng món gọi</p>
+                                    <h3 className="font-serif text-xl font-bold text-slate-900">Service Status Report (UC-47)</h3>
+                                    <p className="text-xs text-slate-500">Real-time dish preparation stages and serving flow across active orders</p>
                                 </div>
 
                                 {tabData?.statusSummary && Object.keys(tabData.statusSummary).length > 0 && (
@@ -640,17 +638,17 @@ export default function AnalyticsDashboard() {
                                 )}
 
                                 {(!tabData?.details || tabData.details.length === 0) ? (
-                                    <p className="text-xs text-slate-400 italic">Chưa có món nào được gọi trong khoảng thời gian này.</p>
+                                    <p className="text-xs text-slate-400 italic">No order items recorded in this period.</p>
                                 ) : (
                                     <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-96">
                                         <table className="w-full text-left text-sm">
                                             <thead className="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0">
                                                 <tr>
-                                                    <th className="px-4 py-3">Thời gian gọi</th>
-                                                    <th className="px-4 py-3">Tên món</th>
-                                                    <th className="px-4 py-3 text-right">Số lượng</th>
-                                                    <th className="px-4 py-3">Trạng thái</th>
-                                                    <th className="px-4 py-3">Ghi chú</th>
+                                                    <th className="px-4 py-3">Order Time</th>
+                                                    <th className="px-4 py-3">Dish</th>
+                                                    <th className="px-4 py-3 text-right">Quantity</th>
+                                                    <th className="px-4 py-3">Status</th>
+                                                    <th className="px-4 py-3">Notes</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
@@ -678,24 +676,24 @@ export default function AnalyticsDashboard() {
                         {reportType === 'staff' && (
                             <div className="space-y-4">
                                 <div>
-                                    <h3 className="font-serif font-bold text-xl text-slate-900">Employee Performance Report</h3>
-                                    <p className="text-xs text-slate-500">Hiệu suất phục vụ, số đơn hoàn thành và doanh thu theo từng nhân viên</p>
+                                    <h3 className="font-serif font-bold text-xl text-slate-900">Employee Performance Report (UC-48)</h3>
+                                    <p className="text-xs text-slate-500">Service efficiency, completed orders, shifts worked, and generated revenue per team member</p>
                                 </div>
 
                                 {(!tabData?.employees || tabData.employees.length === 0) ? (
-                                    <p className="text-xs text-slate-400 italic py-4">Chưa có thông tin nhân viên trong hệ thống.</p>
+                                    <p className="text-xs text-slate-400 italic py-4">No employee records found in system.</p>
                                 ) : (
                                     <div className="overflow-x-auto rounded-2xl border border-slate-200">
                                         <table className="w-full text-left text-sm">
                                             <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                                                 <tr>
-                                                    <th className="px-4 py-3">Nhân viên</th>
-                                                    <th className="px-4 py-3">Vị trí / Bộ phận</th>
-                                                    <th className="px-4 py-3 text-right">Tổng đơn</th>
-                                                    <th className="px-4 py-3 text-right">Hoàn thành</th>
-                                                    <th className="px-4 py-3 text-right">Đã hủy</th>
-                                                    <th className="px-4 py-3 text-right">Số ca làm</th>
-                                                    <th className="px-4 py-3 text-right">Doanh thu tạo ra</th>
+                                                    <th className="px-4 py-3">Employee</th>
+                                                    <th className="px-4 py-3">Role / Department</th>
+                                                    <th className="px-4 py-3 text-right">Total Orders</th>
+                                                    <th className="px-4 py-3 text-right">Completed</th>
+                                                    <th className="px-4 py-3 text-right">Cancelled</th>
+                                                    <th className="px-4 py-3 text-right">Shifts Worked</th>
+                                                    <th className="px-4 py-3 text-right">Revenue Generated</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
@@ -708,7 +706,7 @@ export default function AnalyticsDashboard() {
                                                         <td className="px-4 py-3 text-right font-bold text-[#081126]">{formatNumber(emp.totalOrders)}</td>
                                                         <td className="px-4 py-3 text-right font-bold text-emerald-700">{formatNumber(emp.completedOrders)}</td>
                                                         <td className="px-4 py-3 text-right text-rose-600">{formatNumber(emp.cancelledOrders)}</td>
-                                                        <td className="px-4 py-3 text-right text-slate-600">{formatNumber(emp.shiftsWorked)} ca</td>
+                                                        <td className="px-4 py-3 text-right text-slate-600">{formatNumber(emp.shiftsWorked)} shifts</td>
                                                         <td className="px-4 py-3 text-right font-mono font-bold text-emerald-800">{formatVND(emp.totalRevenue)}</td>
                                                     </tr>
                                                 ))}
@@ -723,12 +721,12 @@ export default function AnalyticsDashboard() {
                         {reportType === 'promo' && (
                             <div className="space-y-4">
                                 <div>
-                                    <h3 className="font-serif font-bold text-xl text-slate-900">Promotion Effectiveness Report</h3>
-                                    <p className="text-xs text-slate-500">Đánh giá hiệu quả các chương trình ưu đãi, số lượt áp dụng và doanh thu kích cầu</p>
+                                    <h3 className="font-serif font-bold text-xl text-slate-900">Promotion Effectiveness Report (UC-49)</h3>
+                                    <p className="text-xs text-slate-500">Marketing campaign ROI, voucher usage frequency, and incremental revenue generated</p>
                                 </div>
 
                                 {(!tabData?.promotions || tabData.promotions.length === 0) ? (
-                                    <p className="text-xs text-slate-400 italic py-4">Chưa có chương trình khuyến mãi nào được tạo.</p>
+                                    <p className="text-xs text-slate-400 italic py-4">No promotions recorded in system.</p>
                                 ) : (
                                     <div className="grid gap-4 sm:grid-cols-2">
                                         {tabData.promotions.map((promo) => (
@@ -739,21 +737,21 @@ export default function AnalyticsDashboard() {
                                                         <p className="text-xs text-slate-600 mt-0.5">{promo.promotionName}</p>
                                                     </div>
                                                     <span className="bg-amber-100 text-amber-900 text-[10px] font-bold px-2.5 py-1 rounded-full">
-                                                        {promo.discountType === 'Percentage' ? `Giảm ${promo.discountValue}%` : `Giảm ${formatVND(promo.discountValue)}`}
+                                                        {promo.discountType === 'Percentage' ? `${promo.discountValue}% OFF` : `${formatVND(promo.discountValue)} OFF`}
                                                     </span>
                                                 </div>
 
                                                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-xs">
                                                     <div>
-                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Số lượt dùng</span>
+                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Redemptions</span>
                                                         <span className="font-bold text-slate-800 text-sm mt-0.5 block">{formatNumber(promo.usageCount)}</span>
                                                     </div>
                                                     <div>
-                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Tổng giảm</span>
+                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Total Discount</span>
                                                         <span className="font-bold text-rose-700 text-sm mt-0.5 block">{formatVND(promo.totalDiscountGiven)}</span>
                                                     </div>
                                                     <div>
-                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Doanh thu thu về</span>
+                                                        <span className="text-slate-400 text-[10px] uppercase font-bold block">Sales Generated</span>
                                                         <span className="font-bold text-emerald-700 text-sm mt-0.5 block">{formatVND(promo.totalRevenueGenerated)}</span>
                                                     </div>
                                                 </div>

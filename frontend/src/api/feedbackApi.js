@@ -12,7 +12,7 @@ async function request(path, options = {}) {
     });
 
     if (!response.ok) {
-        let message = `Lỗi API: ${response.status}`;
+        let message = `API Error (${response.status})`;
         try {
             const body = await response.json();
             message = body.message || body.title || message;

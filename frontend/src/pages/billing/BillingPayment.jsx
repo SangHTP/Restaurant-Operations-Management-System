@@ -602,7 +602,7 @@ export default function BillingPayment() {
                                 }}
                                 className="px-5 py-2.5 bg-amber-500 text-slate-950 hover:bg-amber-400 font-bold uppercase text-xs rounded-xl cursor-pointer flex items-center gap-1.5 shadow"
                             >
-                                <IconGlyph glyph="⭐" size={14} /> Gửi Feedback
+                                <IconGlyph glyph="⭐" size={14} /> Guest Feedback
                             </button>
                             <button
                                 onClick={() => {
@@ -703,7 +703,7 @@ export default function BillingPayment() {
                             }}
                             className="w-full mt-3 py-3 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 text-slate-950 font-black rounded-xl shadow-lg hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer uppercase text-xs tracking-wider"
                         >
-                            <IconGlyph glyph="⭐" size={16} /> Đánh giá trải nghiệm bữa ăn (Feedback)
+                            <IconGlyph glyph="⭐" size={16} /> Review Dining Experience (Feedback)
                         </button>
                     </div>
                 </div>
