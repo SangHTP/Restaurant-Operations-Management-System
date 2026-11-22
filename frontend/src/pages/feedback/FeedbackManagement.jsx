@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useLocation } from 'react-router-dom';
 import IconGlyph from '../../components/common/IconGlyph';
 import { useAuth } from '../../context/AuthContext';
 import { useConfirm } from '../../context/ConfirmContext';
@@ -9,7 +9,9 @@ export default function FeedbackManagement() {
     const { currentUser } = useAuth();
     const confirm = useConfirm();
     const [searchParams] = useSearchParams();
+    const location = useLocation();
 
+    const isDashboard = location.pathname.startsWith('/dashboard');
     const paramBillId = searchParams.get('billId');
     const paramTableName = searchParams.get('tableName');
 
@@ -267,25 +269,38 @@ export default function FeedbackManagement() {
                 <div className="absolute top-0 right-0 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
                 <div className="relative z-10">
                     <span className="text-[10px] font-black uppercase text-[#DCC8A8] tracking-[0.3em]">
-                        ✦ GUEST FEEDBACK & REVIEWS (UC-54, UC-55, UC-56) ✦
+                        {isDashboard
+                            ? '✦ GUEST REVIEWS MANAGEMENT & MODERATION ✦'
+                            : '✦ GUEST FEEDBACK & REVIEWS (UC-54, UC-55, UC-56) ✦'}
                     </span>
                     <h1 className="text-3xl sm:text-4xl font-serif font-bold text-[#F5F2EA] mt-1">
-                        Customer Ratings & Reviews Hub
+                        {isDashboard ? 'Customer Ratings & Reviews Hub' : 'Đánh Giá Trải Nghiệm Bữa Ăn'}
                     </h1>
                     <p className="text-xs text-[#8995AD] mt-1.5">
-                        Đánh giá chất lượng món ăn và dịch vụ sau bữa ăn, gửi phản hồi chính thức và quản lý phản hồi.
+                        {isDashboard
+                            ? 'Quản lý danh sách đánh giá của thực khách, phản hồi chính thức từ nhà hàng và kiểm duyệt nội dung.'
+                            : 'Cảm ơn quý khách đã dùng bữa tại Lumière! Hãy chia sẻ cảm nhận về món ăn và dịch vụ để chúng tôi phục vụ tốt hơn.'}
                     </p>
                 </div>
 
-                <button
-                    onClick={() => {
-                        setEditingFeedback(null);
-                        setIsSubmitModalOpen(true);
-                    }}
-                    className="relative z-10 px-5 py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-2xl shadow-lg hover:scale-105 transition cursor-pointer flex items-center gap-2"
-                >
-                    <IconGlyph glyph="⭐" size={15} /> Gửi đánh giá mới (UC-54)
-                </button>
+                {isDashboard ? (
+                    <button
+                        onClick={loadFeedbacks}
+                        className="relative z-10 px-5 py-3 bg-white/10 hover:bg-white/20 text-[#DCC8A8] border border-[#DCC8A8]/30 font-bold text-xs uppercase tracking-wider rounded-2xl transition cursor-pointer flex items-center gap-2"
+                    >
+                        <IconGlyph glyph="🔄" size={15} /> Làm mới danh sách
+                    </button>
+                ) : (
+                    <button
+                        onClick={() => {
+                            setEditingFeedback(null);
+                            setIsSubmitModalOpen(true);
+                        }}
+                        className="relative z-10 px-5 py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-2xl shadow-lg hover:scale-105 transition cursor-pointer flex items-center gap-2"
+                    >
+                        <IconGlyph glyph="⭐" size={15} /> Viết đánh giá bữa ăn (UC-54)
+                    </button>
+                )}
             </div>
 
             {databaseError && (
@@ -395,55 +410,73 @@ export default function FeedbackManagement() {
                                     <p className="text-slate-800 font-medium mt-1 leading-relaxed">&ldquo;{selectedFb.comment}&rdquo;</p>
                                 </div>
 
-                                {/* ACTION BUTTONS: SỬA (UC-55) & XÓA (UC-56) */}
-                                <div className="flex gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => handleEditFeedback(selectedFb)}
-                                        className="flex-1 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-bold uppercase text-slate-700 hover:bg-slate-50 shadow-sm transition"
-                                    >
-                                        ✏️ Sửa (UC-55)
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleDeleteFeedback(selectedFb)}
-                                        className="flex-1 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-bold uppercase text-rose-700 hover:bg-rose-100 shadow-sm transition"
-                                    >
-                                        🗑️ Xóa (UC-56)
-                                    </button>
-                                </div>
+                                {/* ACTION BUTTONS */}
+                                {isDashboard ? (
+                                    /* Dành cho Quản trị viên / Nhân viên */
+                                    <div className="pt-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleDeleteFeedback(selectedFb)}
+                                            className="w-full rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-bold uppercase text-rose-700 hover:bg-rose-100 shadow-sm transition cursor-pointer"
+                                        >
+                                            🗑️ Xóa đánh giá spam (UC-56)
+                                        </button>
+                                    </div>
+                                ) : (
+                                    /* Dành cho Khách hàng */
+                                    <div className="flex gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleEditFeedback(selectedFb)}
+                                            className="flex-1 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-bold uppercase text-slate-700 hover:bg-slate-50 shadow-sm transition cursor-pointer"
+                                        >
+                                            ✏️ Sửa (UC-55)
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleDeleteFeedback(selectedFb)}
+                                            className="flex-1 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-bold uppercase text-rose-700 hover:bg-rose-100 shadow-sm transition cursor-pointer"
+                                        >
+                                            🗑️ Xóa (UC-56)
+                                        </button>
+                                    </div>
+                                )}
 
-                                {/* STAFF REPLY FORM (UC-57) */}
-                                <form onSubmit={handleSendReply} className="space-y-2 pt-3 border-t border-slate-100">
-                                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                                        Phản hồi chính thức từ nhà hàng (UC-57)
-                                    </label>
-                                    <textarea
-                                        rows="3"
-                                        placeholder="Nhập nội dung phản hồi khách hàng..."
-                                        value={replyText}
-                                        onChange={(e) => setReplyText(e.target.value)}
-                                        className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
-                                    ></textarea>
-                                    <button
-                                        type="submit"
-                                        className="w-full py-2.5 bg-[#081126] text-[#DCC8A8] font-bold text-xs uppercase rounded-xl hover:bg-slate-800 transition cursor-pointer"
-                                    >
-                                        Gửi phản hồi
-                                    </button>
-                                </form>
+                                {/* STAFF REPLY FORM (UC-57 - Chỉ dành cho Nhân viên trong Dashboard) */}
+                                {isDashboard && (
+                                    <form onSubmit={handleSendReply} className="space-y-2 pt-3 border-t border-slate-100">
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                                            Phản hồi chính thức từ nhà hàng (UC-57)
+                                        </label>
+                                        <textarea
+                                            rows="3"
+                                            placeholder="Nhập nội dung phản hồi khách hàng..."
+                                            value={replyText}
+                                            onChange={(e) => setReplyText(e.target.value)}
+                                            className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
+                                        ></textarea>
+                                        <button
+                                            type="submit"
+                                            className="w-full py-2.5 bg-[#081126] text-[#DCC8A8] font-bold text-xs uppercase rounded-xl hover:bg-slate-800 transition cursor-pointer"
+                                        >
+                                            Gửi phản hồi
+                                        </button>
+                                    </form>
+                                )}
 
-                                {/* MODERATION HIDE BUTTON (UC-58) */}
-                                <button
-                                    onClick={() => handleToggleHide(selectedFb)}
-                                    className={`w-full py-2 rounded-xl text-xs font-bold uppercase transition cursor-pointer border ${
-                                        selectedFb.hidden
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                            : 'bg-rose-50 text-rose-700 border-rose-200'
-                                    }`}
-                                >
-                                    {selectedFb.hidden ? 'Hiển thị lại đánh giá' : 'Ẩn đánh giá không phù hợp (UC-58)'}
-                                </button>
+                                {/* MODERATION HIDE BUTTON (UC-58 - Chỉ dành cho Nhân viên trong Dashboard) */}
+                                {isDashboard && (
+                                    <button
+                                        onClick={() => handleToggleHide(selectedFb)}
+                                        className={`w-full py-2 rounded-xl text-xs font-bold uppercase transition cursor-pointer border ${
+                                            selectedFb.hidden
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                                        }`}
+                                    >
+                                        {selectedFb.hidden ? 'Hiển thị lại đánh giá' : 'Ẩn đánh giá không phù hợp (UC-58)'}
+                                    </button>
+                                )}
                             </div>
                         </div>
                     ) : (
