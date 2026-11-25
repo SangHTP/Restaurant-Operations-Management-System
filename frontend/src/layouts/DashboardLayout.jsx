@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
     BadgePercent,
@@ -23,6 +24,15 @@ export default function DashboardLayout() {
     const navigate = useNavigate();
     const { currentUser, logout } = useAuth();
     const confirm = useConfirm();
+
+    // Guard: Automatically redirect Customers away from Staff Dashboard to Landing Page ('/')
+    useEffect(() => {
+        const userRole = currentUser?.roleName || currentUser?.role;
+        const isCustomer = userRole === 'Customer' || currentUser?.accountType === 'Customer';
+        if (isCustomer) {
+            navigate('/', { replace: true });
+        }
+    }, [currentUser, navigate]);
 
     const handleLogout = async () => {
         const shouldLogout = await confirm({
@@ -79,44 +89,37 @@ export default function DashboardLayout() {
     ];
 
     return (
-        <div className="h-screen flex flex-col bg-slate-100 overflow-hidden font-sans">
-            {/* HEADER MANAGEMENT */}
-            <header className="bg-[#081126] text-white h-16 px-6 flex items-center justify-between border-b border-[#DCC8A8]/20 shadow-md">
-                <div className="flex items-center space-x-3">
-                    <Link to="/" className="font-serif font-bold text-lg text-[#DCC8A8] tracking-wider">
+        <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
+            {/* MANAGEMENT DASHBOARD HEADER */}
+            <header className="bg-[#081126] text-[#F5F2EA] px-6 py-4 flex items-center justify-between border-b border-[#DCC8A8]/20 shadow-md">
+                <div className="flex items-center gap-3">
+                    <Link to="/" className="font-serif italic text-xl font-bold text-[#F5F2EA] hover:text-[#DCC8A8] transition">
                         Lumière RMS Dashboard
                     </Link>
-                    <span className="text-xs bg-[#DCC8A8]/20 border border-[#DCC8A8]/40 text-[#DCC8A8] px-2.5 py-0.5 rounded-full font-bold">
+                    <span className="text-[10px] font-extrabold bg-[#DCC8A8]/20 text-[#DCC8A8] border border-[#DCC8A8]/40 px-2.5 py-0.5 rounded-full uppercase tracking-wider">
                         Manager & Staff Portal
                     </span>
                 </div>
 
-                <div className="flex items-center space-x-4">
-                    {/* User Info */}
+                <div className="flex items-center gap-4">
+                    {/* Logged in User Badge */}
                     {currentUser && (
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-xl border border-white/15">
                             <img
-                                src={currentUser.avatar}
-                                alt={currentUser.name}
-                                className="w-8 h-8 rounded-full object-cover border border-[#DCC8A8]"
+                                src={currentUser.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80'}
+                                alt={currentUser.fullName || currentUser.username}
+                                className="w-6 h-6 rounded-full object-cover border border-[#DCC8A8]"
                             />
-                            <div className="hidden sm:block text-left">
-                                <span className="text-xs font-serif font-bold text-[#F5F2EA] block leading-tight">
-                                    {currentUser.name}
-                                </span>
-                                <span className="text-[9px] font-extrabold uppercase text-[#DCC8A8]">
-                                    {currentUser.role}
-                                </span>
+                            <div className="text-left">
+                                <div className="text-xs font-bold leading-tight">
+                                    {currentUser.fullName || currentUser.username}
+                                </div>
+                                <div className="text-[9px] text-[#DCC8A8] uppercase tracking-wider font-extrabold">
+                                    {currentUser.roleName || currentUser.role}
+                                </div>
                             </div>
                         </div>
                     )}
-
-                    <Link
-                        to="/dashboard/profile"
-                        className="text-xs font-bold text-slate-300 hover:text-[#DCC8A8] transition"
-                    >
-                        My Profile
-                    </Link>
 
                     <button
                         onClick={handleLogout}
