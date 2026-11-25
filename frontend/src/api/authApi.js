@@ -39,4 +39,12 @@ export const authApi = {
     }),
     currentUser: () => request('/auth/me'),
     logout: () => request('/auth/logout', { method: 'POST' }),
+    sendOtp: (data) => request('/auth/send-otp', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    }),
+    verifyOtpAndRegister: (data) => request('/auth/verify-otp-register', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    }),
 };

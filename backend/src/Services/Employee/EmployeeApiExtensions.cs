@@ -39,47 +39,71 @@ namespace backend.src.Services.Employee
                     {
                         var principal = context.Principal;
                         var identity = principal?.Identity as ClaimsIdentity;
-                        var employeeIdValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-                        if (identity is null || !int.TryParse(employeeIdValue, out var employeeId))
+                        var idValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                        var accountType = principal?.FindFirstValue("accountType") ?? "Employee";
+
+                        if (identity is null || !int.TryParse(idValue, out var id))
                         {
                             context.RejectPrincipal();
                             await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
                             return;
                         }
 
-                        const string sql = """
-                            SELECT r.RoleName, e.DepartmentID, d.DepartmentName
-                            FROM dbo.Employees e
-                            INNER JOIN dbo.Accounts a ON a.EmployeeID = e.EmployeeID
-                            INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
-                            LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                            WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
-                            """;
                         await using var connection = new SqlConnection(connectionString);
                         await connection.OpenAsync(context.HttpContext.RequestAborted);
-                        await using var command = new SqlCommand(sql, connection);
-                        command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = employeeId;
-                        await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
-                        if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
-                        {
-                            context.RejectPrincipal();
-                            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                            return;
-                        }
 
-                        var existingRole = identity.FindFirst(ClaimTypes.Role);
-                        if (existingRole is not null) identity.RemoveClaim(existingRole);
-                        identity.AddClaim(new Claim(ClaimTypes.Role, reader.GetString(0)));
-                        foreach (var claimType in new[] { "departmentId", "departmentName" })
+                        if (string.Equals(accountType, "Customer", StringComparison.OrdinalIgnoreCase))
                         {
-                            var existingClaim = identity.FindFirst(claimType);
-                            if (existingClaim is not null) identity.RemoveClaim(existingClaim);
+                            const string customerSql = """
+                                SELECT c.CustomerID
+                                FROM dbo.Customers c
+                                INNER JOIN dbo.Accounts a ON a.AccountID = c.AccountID
+                                WHERE c.CustomerID = @CustomerID AND a.IsActive = 1;
+                                """;
+                            await using var command = new SqlCommand(customerSql, connection);
+                            command.Parameters.Add("@CustomerID", SqlDbType.Int).Value = id;
+                            await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                            if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
+                            {
+                                context.RejectPrincipal();
+                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                return;
+                            }
                         }
-                        if (!reader.IsDBNull(1))
+                        else
                         {
-                            identity.AddClaim(new Claim("departmentId", reader.GetInt32(1).ToString()));
-                            if (!reader.IsDBNull(2))
-                                identity.AddClaim(new Claim("departmentName", reader.GetString(2)));
+                            const string employeeSql = """
+                                SELECT r.RoleName, e.DepartmentID, d.DepartmentName
+                                FROM dbo.Employees e
+                                INNER JOIN dbo.Accounts a ON a.AccountID = e.AccountID
+                                INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
+                                LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
+                                WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
+                                """;
+                            await using var command = new SqlCommand(employeeSql, connection);
+                            command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                            await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                            if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
+                            {
+                                context.RejectPrincipal();
+                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                return;
+                            }
+
+                            var existingRole = identity.FindFirst(ClaimTypes.Role);
+                            if (existingRole is not null) identity.RemoveClaim(existingRole);
+                            identity.AddClaim(new Claim(ClaimTypes.Role, reader.GetString(0)));
+                            foreach (var claimType in new[] { "departmentId", "departmentName" })
+                            {
+                                var existingClaim = identity.FindFirst(claimType);
+                                if (existingClaim is not null) identity.RemoveClaim(existingClaim);
+                            }
+                            if (!reader.IsDBNull(1))
+                            {
+                                identity.AddClaim(new Claim("departmentId", reader.GetInt32(1).ToString()));
+                                if (!reader.IsDBNull(2))
+                                    identity.AddClaim(new Claim("departmentName", reader.GetString(2)));
+                            }
                         }
                     };
                 });
@@ -105,7 +129,7 @@ namespace backend.src.Services.Employee
                 {
                     app.Logger.LogError(exception, "A database operation failed.");
                     context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-                    await context.Response.WriteAsJsonAsync(new { message = "The employee service could not complete the database operation." });
+                    await context.Response.WriteAsJsonAsync(new { message = "The authentication service could not complete the database operation." });
                 }
             });
 
@@ -180,103 +204,6 @@ namespace backend.src.Services.Employee
 
                 return Results.Ok(tickets.Values);
             }).RequireAuthorization();
-
-            // LOGIN API
-            app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context, CancellationToken cancellationToken) =>
-            {
-                if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
-                    return Results.Unauthorized();
-
-                const string sql = """
-                    SELECT e.EmployeeID, a.Username, e.FullName, e.Email, e.Phone, r.RoleName,
-                           e.DepartmentID, d.DepartmentName, a.PasswordHash
-                    FROM dbo.Accounts a
-                    INNER JOIN dbo.Employees e ON e.EmployeeID = a.EmployeeID
-                    INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
-                    LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                    WHERE (a.Username = @Username OR e.Email = @Username)
-                      AND a.IsActive = 1 AND e.IsActive = 1;
-                    """;
-                await using var connection = new SqlConnection(connectionString);
-                await connection.OpenAsync(cancellationToken);
-                await using var command = new SqlCommand(sql, connection);
-                command.Parameters.Add("@Username", SqlDbType.VarChar, 100).Value = request.Username.Trim();
-                int employeeId;
-                string username;
-                string fullName;
-                string? email;
-                string phone;
-                string roleName;
-                int? departmentId;
-                string? departmentName;
-                await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-                {
-                    if (!await reader.ReadAsync(cancellationToken) || !VerifyPassword(request.Password, reader.IsDBNull(8) ? null : reader.GetString(8)))
-                        return Results.Unauthorized();
-                    employeeId = reader.GetInt32(0);
-                    username = reader.GetString(1);
-                    fullName = reader.GetString(2);
-                    email = reader.IsDBNull(3) ? null : reader.GetString(3);
-                    phone = reader.GetString(4);
-                    roleName = reader.GetString(5);
-                    departmentId = reader.IsDBNull(6) ? null : reader.GetInt32(6);
-                    departmentName = reader.IsDBNull(7) ? null : reader.GetString(7);
-                }
-
-                var claims = new List<Claim>
-                {
-                    new(ClaimTypes.NameIdentifier, employeeId.ToString()),
-                    new(ClaimTypes.Name, username),
-                    new(ClaimTypes.Role, roleName),
-                    new("fullName", fullName),
-                    new("phone", phone)
-                };
-                if (email is not null) claims.Add(new Claim(ClaimTypes.Email, email));
-                if (departmentId is int assignedDepartmentId)
-                {
-                    claims.Add(new Claim("departmentId", assignedDepartmentId.ToString()));
-                    if (departmentName is not null) claims.Add(new Claim("departmentName", departmentName));
-                }
-
-                await context.SignInAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme,
-                    new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-
-                return Results.Ok(new
-                {
-                    employeeId,
-                    username,
-                    fullName,
-                    email,
-                    phone,
-                    roleName,
-                    departmentId,
-                    departmentName
-                });
-            });
-
-            app.MapGet("/api/auth/me", (HttpContext context) =>
-            {
-                var user = context.User;
-                if (user.Identity?.IsAuthenticated != true) return Results.Unauthorized();
-                return Results.Ok(new
-                {
-                    employeeId = int.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!),
-                    username = user.Identity.Name,
-                    fullName = user.FindFirstValue("fullName"),
-                    email = user.FindFirstValue(ClaimTypes.Email),
-                    phone = user.FindFirstValue("phone"),
-                    roleName = user.FindFirstValue(ClaimTypes.Role),
-                    departmentId = int.TryParse(user.FindFirstValue("departmentId"), out var departmentId) ? departmentId : (int?)null,
-                    departmentName = user.FindFirstValue("departmentName")
-                });
-            }).RequireAuthorization();
-
-            app.MapPost("/api/auth/logout", async (HttpContext context) =>
-            {
-                await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                return Results.NoContent();
-            });
 
             // GET EMPLOYEES (STAFF ROSTER)
             app.MapGet("/api/employees", async (

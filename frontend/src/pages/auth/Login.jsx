@@ -19,9 +19,21 @@ export default function Login() {
         setErrorMessage('');
         try {
             const user = await loginWithCredentials(formData.username, formData.password);
-            navigate(['Owner', 'Admin', 'Manager'].includes(user.role) ? '/dashboard/accounts' : '/dashboard/profile');
+            const userRole = user?.roleName || user?.role || 'Customer';
+            const isCustomer = userRole === 'Customer' || user?.accountType === 'Customer';
+
+            if (isCustomer) {
+                // Redirect Customer to Landing Page ('/')
+                navigate('/');
+            } else if (['Owner', 'Admin', 'Manager'].includes(userRole)) {
+                // Redirect Management to Account/Analytics Dashboard
+                navigate('/dashboard/accounts');
+            } else {
+                // Redirect other Employee roles to Dashboard Profile
+                navigate('/dashboard/profile');
+            }
         } catch (error) {
-            setErrorMessage(error.message);
+            setErrorMessage(error.message || 'Authentication failed. Please check your credentials.');
         } finally {
             setIsLoading(false);
         }
@@ -88,7 +100,7 @@ export default function Login() {
                                 Sign In
                             </h1>
                             <p className="font-sans text-xs text-slate-500 font-medium mt-1">
-                                Sign in with the username and password stored in the account database.
+                                Sign in with your username or email to access your account.
                             </p>
                         </div>
 
@@ -101,7 +113,7 @@ export default function Login() {
                                     type="text"
                                     required
                                     autoComplete="username"
-                                    placeholder="username"
+                                    placeholder="username or email"
                                     value={formData.username}
                                     onChange={(e) => setFormData({ ...formData, username: e.target.value })}
                                     className="w-full bg-white/90 border border-slate-300 rounded-xl px-4 py-3 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#081126] transition shadow-xs"

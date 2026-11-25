@@ -16,10 +16,11 @@ builder.Services.AddDbContext<RestaurantAPI.Data.AppDbContext>(options =>
 builder.Services.AddDbContext<backend.database.AppDbContext>(options =>
     options.UseSqlServer(connectionString));
 
-// 3. CONTROLLERS & SWAGGER
+// 3. CONTROLLERS & SWAGGER & CACHE / EMAIL
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-//builder.Services.AddSwaggerGen();
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<backend.Services.Email.IEmailService, backend.Services.Email.EmailService>();
 
 // 4. MODULE EMPLOYEE & AUTH
 builder.Services.AddEmployeeApi(builder.Configuration);

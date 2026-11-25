@@ -9,15 +9,19 @@ public class Account
     [Key]
     public int AccountID { get; set; }
 
-    public int EmployeeID { get; set; }
-
     [Required]
-    [StringLength(255)]
+    [StringLength(50)]
     public string Username { get; set; } = string.Empty;
 
     [Required]
     [StringLength(255)]
     public string PasswordHash { get; set; } = string.Empty;
 
-    public bool? IsActive { get; set; }
+    [Required]
+    [StringLength(20)]
+    public string AccountType { get; set; } = "Customer";
+
+    public bool IsActive { get; set; } = true;
+
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
 }
