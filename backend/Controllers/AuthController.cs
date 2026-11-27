@@ -5,6 +5,7 @@ using backend.Services.Email;
 using backend.src.Services.Employee;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -364,6 +365,235 @@ namespace backend.Controllers
                 return StatusCode(500, new { message = $"Database error: {detailError}" });
             }
         }
+
+        // =========================================================================
+        // 6. CUSTOMER FORGOT PASSWORD - STEP 1: SEND OTP EMAIL
+        // =========================================================================
+        [HttpPost("forgot-password/send-otp")]
+        public async Task<IActionResult> ForgotPasswordSendOtp([FromBody] ForgotPasswordSendOtpDto request)
+        {
+            if (!ModelState.IsValid)
+            {
+                var errors = ModelState.Values
+                    .SelectMany(v => v.Errors)
+                    .Select(e => e.ErrorMessage)
+                    .ToList();
+                return BadRequest(new { message = string.Join(" ", errors) });
+            }
+
+            var cleanEmail = request.Email.Trim().ToLowerInvariant();
+
+            // Check if Customer account exists with this Email
+            var customer = await _context.Customers
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Email != null && c.Email.ToLower() == cleanEmail);
+
+            var account = await _context.Accounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Username.ToLower() == cleanEmail && a.AccountType == "Customer" && a.IsActive);
+
+            if (customer == null && account == null)
+            {
+                return BadRequest(new { message = "This email address is not registered as a customer account!" });
+            }
+
+            var recipientName = customer?.FullName ?? "Valued Customer";
+            var otpCode = RandomNumberGenerator.GetInt32(100000, 999999).ToString();
+
+            var cacheKey = $"ForgotPassword_OTP_{cleanEmail}";
+            var cacheData = new TempForgotPasswordData
+            {
+                Email = cleanEmail,
+                OtpCode = otpCode,
+                CreatedAt = DateTime.UtcNow
+            };
+
+            // Store in Cache for 5 minutes (300 seconds)
+            _cache.Set(cacheKey, cacheData, TimeSpan.FromMinutes(5));
+
+            try
+            {
+                await _emailService.SendForgotPasswordOtpEmailAsync(cleanEmail, recipientName, otpCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send Forgot Password OTP email to {Email}", cleanEmail);
+                return StatusCode(500, new { message = $"Unable to send verification email to {cleanEmail}. Please try again later!" });
+            }
+
+            return Ok(new
+            {
+                message = "A 6-digit verification code has been sent to your email address.",
+                email = cleanEmail
+            });
+        }
+
+        // =========================================================================
+        // 7. CUSTOMER FORGOT PASSWORD - STEP 2: VERIFY OTP CODE
+        // =========================================================================
+        [HttpPost("forgot-password/verify-otp")]
+        public IActionResult ForgotPasswordVerifyOtp([FromBody] ForgotPasswordVerifyOtpDto request)
+        {
+            if (!ModelState.IsValid)
+            {
+                var errors = ModelState.Values
+                    .SelectMany(v => v.Errors)
+                    .Select(e => e.ErrorMessage)
+                    .ToList();
+                return BadRequest(new { message = string.Join(" ", errors) });
+            }
+
+            var cleanEmail = request.Email.Trim().ToLowerInvariant();
+            var cleanOtp = request.Otp.Trim();
+            var cacheKey = $"ForgotPassword_OTP_{cleanEmail}";
+
+            if (!_cache.TryGetValue<TempForgotPasswordData>(cacheKey, out var tempData) || tempData == null)
+            {
+                return BadRequest(new { message = "The OTP code has expired (valid for 5 minutes). Please request a new code!" });
+            }
+
+            if (tempData.OtpCode != cleanOtp)
+            {
+                return BadRequest(new { message = "Incorrect OTP code. Please check your email inbox and try again!" });
+            }
+
+            // Mark OTP as verified for 10 minutes to allow reset
+            var verifiedKey = $"ForgotPassword_Verified_{cleanEmail}";
+            _cache.Set(verifiedKey, true, TimeSpan.FromMinutes(10));
+
+            return Ok(new
+            {
+                message = "OTP code verified successfully! You can now reset your password.",
+                email = cleanEmail
+            });
+        }
+
+        // =========================================================================
+        // 8. CUSTOMER FORGOT PASSWORD - STEP 3: RESET PASSWORD
+        // =========================================================================
+        [HttpPost("forgot-password/reset-password")]
+        public async Task<IActionResult> ForgotPasswordReset([FromBody] ForgotPasswordResetDto request)
+        {
+            if (!ModelState.IsValid)
+            {
+                var errors = ModelState.Values
+                    .SelectMany(v => v.Errors)
+                    .Select(e => e.ErrorMessage)
+                    .ToList();
+                return BadRequest(new { message = string.Join(" ", errors) });
+            }
+
+            var cleanEmail = request.Email.Trim().ToLowerInvariant();
+
+            // Verify that OTP verification step was completed
+            var verifiedKey = $"ForgotPassword_Verified_{cleanEmail}";
+            if (!_cache.TryGetValue<bool>(verifiedKey, out var isVerified) || !isVerified)
+            {
+                return BadRequest(new { message = "Session expired or invalid. Please restart the password reset process!" });
+            }
+
+            if (request.NewPassword != request.ConfirmPassword)
+            {
+                return BadRequest(new { message = "New password and confirm password do not match. Please check both fields!" });
+            }
+
+            // Find Customer Account
+            var account = await _context.Accounts
+                .FirstOrDefaultAsync(a => (a.Username.ToLower() == cleanEmail ||
+                    _context.Customers.Any(c => c.AccountID == a.AccountID && c.Email != null && c.Email.ToLower() == cleanEmail)) &&
+                    a.AccountType == "Customer");
+
+            if (account == null)
+            {
+                return BadRequest(new { message = "Customer account not found!" });
+            }
+
+            // Check if new password is identical to the current password
+            if (EmployeeApiExtensions.VerifyPassword(request.NewPassword, account.PasswordHash))
+            {
+                return BadRequest(new { message = "New password cannot be the same as your current password! Please choose a different password." });
+            }
+
+            // Hash new password and save
+            account.PasswordHash = EmployeeApiExtensions.HashPassword(request.NewPassword);
+            await _context.SaveChangesAsync();
+
+            // Clear Cache
+            _cache.Remove(verifiedKey);
+            _cache.Remove($"ForgotPassword_OTP_{cleanEmail}");
+
+            return Ok(new
+            {
+                message = "Your password has been reset successfully! You can now sign in with your new password.",
+                email = cleanEmail
+            });
+        }
+
+        // =========================================================================
+        // 9. CHANGE PASSWORD (LOGGED IN USER / CUSTOMER)
+        // =========================================================================
+        [HttpPost("change-password")]
+        [Authorize]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordDto request)
+        {
+            if (!ModelState.IsValid)
+            {
+                var errors = ModelState.Values
+                    .SelectMany(v => v.Errors)
+                    .Select(e => e.ErrorMessage)
+                    .ToList();
+                return BadRequest(new { message = string.Join(" ", errors) });
+            }
+
+            // Find current logged in account ID or Username
+            var accountIdString = User.FindFirstValue("accountId");
+            var username = User.Identity?.Name;
+
+            Account? account = null;
+            if (int.TryParse(accountIdString, out var accountId))
+            {
+                account = await _context.Accounts.FirstOrDefaultAsync(a => a.AccountID == accountId);
+            }
+            if (account == null && !string.IsNullOrEmpty(username))
+            {
+                account = await _context.Accounts.FirstOrDefaultAsync(a => a.Username.ToLower() == username.ToLower());
+            }
+
+            if (account == null)
+            {
+                return Unauthorized(new { message = "User account not found." });
+            }
+
+            // 1. Verify Current Password
+            if (!EmployeeApiExtensions.VerifyPassword(request.CurrentPassword, account.PasswordHash))
+            {
+                return BadRequest(new { message = "Current password is incorrect. Please check and try again!" });
+            }
+
+            // 2. Validate New Password Length
+            if (request.NewPassword.Length < 6)
+            {
+                return BadRequest(new { message = "New password must be at least 6 characters long!" });
+            }
+
+            // 3. Confirm Password Match
+            if (request.NewPassword != request.ConfirmPassword)
+            {
+                return BadRequest(new { message = "New password and confirm password do not match!" });
+            }
+
+            // 4. Validate that New Password is NOT identical to Current Password
+            if (EmployeeApiExtensions.VerifyPassword(request.NewPassword, account.PasswordHash))
+            {
+                return BadRequest(new { message = "New password cannot be the same as your current password!" });
+            }
+
+            // Update Password
+            account.PasswordHash = EmployeeApiExtensions.HashPassword(request.NewPassword);
+            await _context.SaveChangesAsync();
+
+            return Ok(new { message = "Password changed successfully!" });
+        }
     }
 
     public class LoginRequestDto
@@ -378,6 +608,13 @@ namespace backend.Controllers
         public string Phone { get; set; } = string.Empty;
         public string Email { get; set; } = string.Empty;
         public string Password { get; set; } = string.Empty;
+        public string OtpCode { get; set; } = string.Empty;
+        public DateTime CreatedAt { get; set; }
+    }
+
+    public class TempForgotPasswordData
+    {
+        public string Email { get; set; } = string.Empty;
         public string OtpCode { get; set; } = string.Empty;
         public DateTime CreatedAt { get; set; }
     }

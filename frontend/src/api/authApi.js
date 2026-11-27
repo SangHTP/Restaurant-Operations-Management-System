@@ -47,4 +47,20 @@ export const authApi = {
         method: 'POST',
         body: JSON.stringify(data),
     }),
+    forgotPasswordSendOtp: (email) => request('/auth/forgot-password/send-otp', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+    }),
+    forgotPasswordVerifyOtp: (email, otp) => request('/auth/forgot-password/verify-otp', {
+        method: 'POST',
+        body: JSON.stringify({ email, otp }),
+    }),
+    forgotPasswordReset: (email, newPassword, confirmPassword) => request('/auth/forgot-password/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({ email, newPassword, confirmPassword }),
+    }),
+    changePassword: (currentPassword, newPassword, confirmPassword) => request('/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
+    }),
 };
