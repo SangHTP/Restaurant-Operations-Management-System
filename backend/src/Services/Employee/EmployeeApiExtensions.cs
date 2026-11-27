@@ -1,16 +1,9 @@
 ﻿using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.Data.SqlClient;
-using RestaurantAPI.Models;
 using System.Data;
-using System.Net.Mail;
-using System.Reflection.PortableExecutable;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Threading;
-using static Microsoft.EntityFrameworkCore.DbLoggerCategory.Database;
 
 namespace backend.src.Services.Employee
 {
@@ -41,82 +34,83 @@ namespace backend.src.Services.Employee
                     };
                     options.Events.OnValidatePrincipal = async context =>
                     {
-                        var principal = context.Principal;
-                        var identity = principal?.Identity as ClaimsIdentity;
-                        var idValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-                        var accountType = principal?.FindFirstValue("accountType") ?? "Employee";
+                        try
+                        {
+                            var principal = context.Principal;
+                            var identity = principal?.Identity as ClaimsIdentity;
+                            var idValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                            var accountType = principal?.FindFirstValue("accountType") ?? "Employee";
 
-                        if (identity is null || !int.TryParse(idValue, out var id))
+                            if (identity is null || !int.TryParse(idValue, out var id))
+                            {
+                                context.RejectPrincipal();
+                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                return;
+                            }
+
+                            await using var connection = new SqlConnection(connectionString);
+                            await connection.OpenAsync(context.HttpContext.RequestAborted);
+
+                            if (string.Equals(accountType, "Customer", StringComparison.OrdinalIgnoreCase))
+                            {
+                                const string customerSql = """
+                                    SELECT c.CustomerID
+                                    FROM dbo.Customers c
+                                    INNER JOIN dbo.Accounts a ON a.AccountID = c.AccountID
+                                    WHERE c.CustomerID = @CustomerID AND a.IsActive = 1;
+                                    """;
+                                await using var command = new SqlCommand(customerSql, connection);
+                                command.Parameters.Add("@CustomerID", SqlDbType.Int).Value = id;
+                                await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                                if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
+                                {
+                                    context.RejectPrincipal();
+                                    await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                    return;
+                                }
+                            }
+                            else
+                            {
+                                // 👉 KHỚP 100% VỚI DATABASE MỚI: e.AccountID = a.AccountID
+                                const string employeeSql = """
+                                    SELECT r.RoleName, e.DepartmentID, d.DepartmentName
+                                    FROM dbo.Employees e
+                                    INNER JOIN dbo.Accounts a ON a.AccountID = e.AccountID
+                                    INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
+                                    LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
+                                    WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
+                                    """;
+                                await using var command = new SqlCommand(employeeSql, connection);
+                                command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                                await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                                if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
+                                {
+                                    context.RejectPrincipal();
+                                    await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                    return;
+                                }
+
+                                var existingRole = identity.FindFirst(ClaimTypes.Role);
+                                if (existingRole is not null) identity.RemoveClaim(existingRole);
+                                identity.AddClaim(new Claim(ClaimTypes.Role, reader.GetString(0)));
+
+                                foreach (var claimType in new[] { "departmentId", "departmentName" })
+                                {
+                                    var existingClaim = identity.FindFirst(claimType);
+                                    if (existingClaim is not null) identity.RemoveClaim(existingClaim);
+                                }
+                                if (!reader.IsDBNull(1))
+                                {
+                                    identity.AddClaim(new Claim("departmentId", reader.GetInt32(1).ToString()));
+                                    if (!reader.IsDBNull(2))
+                                        identity.AddClaim(new Claim("departmentName", reader.GetString(2)));
+                                }
+                            }
+                        }
+                        catch
                         {
                             context.RejectPrincipal();
                             await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                            return;
-                        }
-
-                        // ĐÃ SỬA: e.AccountID = a.AccountID
-                        const string sql = """
-                            SELECT r.RoleName, e.DepartmentID, d.DepartmentName
-                            FROM dbo.Employees e
-                            INNER JOIN dbo.Accounts a ON e.AccountID = a.AccountID
-                            INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
-                            LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                            WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
-                            """;
-                        await using var connection = new SqlConnection(connectionString);
-                        await connection.OpenAsync(context.HttpContext.RequestAborted);
-
-                        if (string.Equals(accountType, "Customer", StringComparison.OrdinalIgnoreCase))
-                        {
-                            const string customerSql = """
-                                SELECT c.CustomerID
-                                FROM dbo.Customers c
-                                INNER JOIN dbo.Accounts a ON a.AccountID = c.AccountID
-                                WHERE c.CustomerID = @CustomerID AND a.IsActive = 1;
-                                """;
-                            await using var command = new SqlCommand(customerSql, connection);
-                            command.Parameters.Add("@CustomerID", SqlDbType.Int).Value = id;
-                            await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
-                            if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
-                            {
-                                context.RejectPrincipal();
-                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                                return;
-                            }
-                        }
-                        else
-                        {
-                            const string employeeSql = """
-                                SELECT r.RoleName, e.DepartmentID, d.DepartmentName
-                                FROM dbo.Employees e
-                                INNER JOIN dbo.Accounts a ON a.AccountID = e.AccountID
-                                INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
-                                LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                                WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
-                                """;
-                            await using var command = new SqlCommand(employeeSql, connection);
-                            command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
-                            await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
-                            if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
-                            {
-                                context.RejectPrincipal();
-                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                                return;
-                            }
-
-                            var existingRole = identity.FindFirst(ClaimTypes.Role);
-                            if (existingRole is not null) identity.RemoveClaim(existingRole);
-                            identity.AddClaim(new Claim(ClaimTypes.Role, reader.GetString(0)));
-                            foreach (var claimType in new[] { "departmentId", "departmentName" })
-                            {
-                                var existingClaim = identity.FindFirst(claimType);
-                                if (existingClaim is not null) identity.RemoveClaim(existingClaim);
-                            }
-                            if (!reader.IsDBNull(1))
-                            {
-                                identity.AddClaim(new Claim("departmentId", reader.GetInt32(1).ToString()));
-                                if (!reader.IsDBNull(2))
-                                    identity.AddClaim(new Claim("departmentName", reader.GetString(2)));
-                            }
                         }
                     };
                 });
@@ -163,7 +157,7 @@ namespace backend.src.Services.Employee
         {
             app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 
-            // 1. KITCHEN TICKETS (Đã bỏ chặn quyền để màn hình Bếp luôn load được)
+            // 1. KITCHEN TICKETS (STATUS TIẾNG ANH)
             app.MapGet("/api/kitchen/tickets", async (HttpContext context, CancellationToken cancellationToken) =>
             {
                 const string sql = """
@@ -180,10 +174,11 @@ namespace backend.src.Services.Employee
                     INNER JOIN dbo.Orders o ON o.OrderID = od.OrderID
                     INNER JOIN dbo.MenuItems mi ON mi.MenuItemID = od.MenuItemID
                     LEFT JOIN dbo.Employees e ON e.EmployeeID = o.EmployeeID
-                    WHERE od.Status IN ('Pending', 'Cooking', N'Chờ chế biến', N'Đang chế biến')
-                      AND o.Status NOT IN ('Cancelled', N'Đã hủy')
+                    WHERE od.Status IN ('Pending', 'Cooking')
+                      AND o.Status <> 'Cancelled'
                     ORDER BY COALESCE(od.OrderTime, o.OrderTime), o.OrderID, od.OrderDetailID;
                     """;
+
                 await using var connection = new SqlConnection(connectionString);
                 await connection.OpenAsync(cancellationToken);
                 await using var command = new SqlCommand(sql, connection);
@@ -203,19 +198,18 @@ namespace backend.src.Services.Employee
                         tickets.Add(orderId, ticket);
                     }
 
-                    var itemStatus = reader.GetString(5);
                     ticket.Items.Add(new KitchenTicketItemResponse(
                         reader.GetInt32(0),
                         reader.GetString(2),
                         reader.GetInt32(3),
                         reader.IsDBNull(4) ? null : reader.GetString(4),
-                        (itemStatus == "Pending" || itemStatus == "Chờ chế biến") ? "Pending" : "Cooking"));
+                        reader.GetString(5)));
                 }
 
                 return Results.Ok(tickets.Values);
             });
 
-            // 2. CẬP NHẬT TRẠNG THÁI MÓN BẾP (KDS)
+            // 2. CẬP NHẬT TRẠNG THÁI MÓN BẾP (STATUS TIẾNG ANH: Cooking -> Ready)
             app.MapPatch("/api/kitchen/items/{id:int}/status", async (
                 int id,
                 KitchenItemStatusRequest request,
@@ -244,7 +238,7 @@ namespace backend.src.Services.Employee
                     INNER JOIN dbo.Orders o ON o.OrderID = od.OrderID
                     WHERE od.OrderDetailID = @OrderDetailID
                       AND od.Status = @CurrentStatus
-                      AND o.Status NOT IN ('Cancelled', N'Đã hủy');
+                      AND o.Status <> 'Cancelled';
                     """;
 
                 await using var connection = new SqlConnection(connectionString);
@@ -257,22 +251,10 @@ namespace backend.src.Services.Employee
                 if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
                     return Results.NoContent();
 
-                const string existsSql = """
-                    SELECT od.Status
-                    FROM dbo.OrderDetails od
-                    INNER JOIN dbo.Orders o ON o.OrderID = od.OrderID
-                    WHERE od.OrderDetailID = @OrderDetailID AND o.Status NOT IN ('Cancelled', N'Đã hủy');
-                    """;
-                await using var existsCommand = new SqlCommand(existsSql, connection);
-                existsCommand.Parameters.Add("@OrderDetailID", SqlDbType.Int).Value = id;
-                var status = await existsCommand.ExecuteScalarAsync(cancellationToken);
-
-                return status is null or DBNull
-                    ? Results.NotFound(new { message = "Kitchen ticket item was not found or its order was cancelled." })
-                    : Results.Conflict(new { message = "This item has already changed status. Refresh the kitchen queue and try again." });
+                return Results.NotFound(new { message = "Item not found or already changed status." });
             });
 
-            // 3. LOGIN API (Đã sửa liên kết AccountID, bọc Try-Catch và chống lỗi Null Claim)
+            // 3. LOGIN API (HỖ TRỢ ĐĂNG NHẬP CẢ NHÂN VIÊN VÀ KHÁCH HÀNG)
             app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context, CancellationToken cancellationToken) =>
             {
                 if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
@@ -282,12 +264,14 @@ namespace backend.src.Services.Employee
                 {
                     const string sql = """
                         SELECT a.AccountID, a.Username, a.PasswordHash, a.AccountType,
-                               e.EmployeeID, e.FullName, e.Phone, e.Email, r.RoleName, e.DepartmentID, d.DepartmentName
+                               e.EmployeeID, e.FullName, e.Phone, e.Email, r.RoleName, e.DepartmentID, d.DepartmentName,
+                               c.CustomerID, c.FullName AS CustName, c.Phone AS CustPhone, c.Email AS CustEmail
                         FROM dbo.Accounts a
                         LEFT JOIN dbo.Employees e ON e.AccountID = a.AccountID
                         LEFT JOIN dbo.Roles r ON r.RoleID = e.RoleID
                         LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                        WHERE (a.Username = @Username OR e.Email = @Username)
+                        LEFT JOIN dbo.Customers c ON c.AccountID = a.AccountID
+                        WHERE (a.Username = @Username OR e.Email = @Username OR c.Email = @Username)
                           AND a.IsActive = 1;
                         """;
 
@@ -310,32 +294,50 @@ namespace backend.src.Services.Employee
 
                     int accountId = reader.GetInt32(0);
                     string username = reader.GetString(1);
-                    string accountType = reader.IsDBNull(3) ? "Employee" : reader.GetString(3);
-                    int employeeId = reader.IsDBNull(4) ? accountId : reader.GetInt32(4);
-                    string fullName = reader.IsDBNull(5) ? username : reader.GetString(5);
-                    string phone = reader.IsDBNull(6) ? "" : reader.GetString(6);
-                    string? email = reader.IsDBNull(7) ? null : reader.GetString(7);
-                    string roleName = reader.IsDBNull(8) ? (accountType == "Customer" ? "Customer" : "Staff") : reader.GetString(8);
-                    int? departmentId = reader.IsDBNull(9) ? null : reader.GetInt32(9);
-                    string? departmentName = reader.IsDBNull(10) ? null : reader.GetString(10);
+                    string accountType = reader.GetString(3);
+
+                    int targetId;
+                    string fullName;
+                    string phone;
+                    string? email;
+                    string roleName;
+                    int? departmentId = null;
+                    string? departmentName = null;
+
+                    if (accountType == "Customer")
+                    {
+                        targetId = reader.IsDBNull(11) ? accountId : reader.GetInt32(11);
+                        fullName = reader.IsDBNull(12) ? username : reader.GetString(12);
+                        phone = reader.IsDBNull(13) ? "" : reader.GetString(13);
+                        email = reader.IsDBNull(14) ? null : reader.GetString(14);
+                        roleName = "Customer";
+                    }
+                    else // Employee
+                    {
+                        targetId = reader.IsDBNull(4) ? accountId : reader.GetInt32(4);
+                        fullName = reader.IsDBNull(5) ? username : reader.GetString(5);
+                        phone = reader.IsDBNull(6) ? "" : reader.GetString(6);
+                        email = reader.IsDBNull(7) ? null : reader.GetString(7);
+                        roleName = reader.IsDBNull(8) ? "Staff" : reader.GetString(8);
+                        departmentId = reader.IsDBNull(9) ? null : reader.GetInt32(9);
+                        departmentName = reader.IsDBNull(10) ? null : reader.GetString(10);
+                    }
 
                     var claims = new List<Claim>
                     {
-                        new(ClaimTypes.NameIdentifier, employeeId.ToString()),
-                        new(ClaimTypes.Name, username ?? ""),
-                        new(ClaimTypes.Role, roleName ?? "Staff"),
-                        new("fullName", fullName ?? username ?? ""),
-                        new("phone", phone ?? "")
+                        new(ClaimTypes.NameIdentifier, targetId.ToString()),
+                        new(ClaimTypes.Name, username),
+                        new(ClaimTypes.Role, roleName),
+                        new("accountType", accountType),
+                        new("fullName", fullName),
+                        new("phone", phone)
                     };
 
-                    if (!string.IsNullOrEmpty(email))
-                        claims.Add(new Claim(ClaimTypes.Email, email));
-
+                    if (!string.IsNullOrEmpty(email)) claims.Add(new Claim(ClaimTypes.Email, email));
                     if (departmentId.HasValue)
                     {
                         claims.Add(new Claim("departmentId", departmentId.Value.ToString()));
-                        if (!string.IsNullOrEmpty(departmentName))
-                            claims.Add(new Claim("departmentName", departmentName));
+                        if (!string.IsNullOrEmpty(departmentName)) claims.Add(new Claim("departmentName", departmentName));
                     }
 
                     await context.SignInAsync(
@@ -344,12 +346,13 @@ namespace backend.src.Services.Employee
 
                     return Results.Ok(new
                     {
-                        employeeId,
+                        employeeId = targetId,
                         username,
                         fullName,
                         email,
                         phone,
                         roleName,
+                        accountType,
                         departmentId,
                         departmentName
                     });
@@ -374,6 +377,7 @@ namespace backend.src.Services.Employee
                     email = user.FindFirstValue(ClaimTypes.Email),
                     phone = user.FindFirstValue("phone"),
                     roleName = user.FindFirstValue(ClaimTypes.Role),
+                    accountType = user.FindFirstValue("accountType"),
                     departmentId = int.TryParse(user.FindFirstValue("departmentId"), out var departmentId) ? departmentId : (int?)null,
                     departmentName = user.FindFirstValue("departmentName")
                 });
@@ -385,7 +389,7 @@ namespace backend.src.Services.Employee
                 return Results.NoContent();
             });
 
-            // 5. API PHỤC VỤ (SERVING STATION - CHO MÀN HÌNH CompleteServing.jsx)
+            // 5. API SERVING ORDERS (PHỤC VỤ MÓN)
             app.MapGet("/api/serving/orders", async (CancellationToken cancellationToken) =>
             {
                 const string sql = """
@@ -407,12 +411,10 @@ namespace backend.src.Services.Employee
                     INNER JOIN dbo.OrderDetails od ON od.OrderID = o.OrderID
                     INNER JOIN dbo.MenuItems mi ON mi.MenuItemID = od.MenuItemID
                     LEFT JOIN dbo.Employees e ON e.EmployeeID = o.EmployeeID
-                    WHERE o.Status NOT IN ('Completed', 'Cancelled', 'Pending', N'Đã hoàn thành', N'Đã hủy')
-                    AND od.Status <> 'Cancelled'
+                    WHERE o.Status = 'Serving'
+                      AND od.Status <> 'Cancelled'
                     ORDER BY o.OrderTime DESC, od.OrderDetailID;
                     """;
-
-
 
                 await using var connection = new SqlConnection(connectionString);
                 await connection.OpenAsync(cancellationToken);
@@ -449,7 +451,66 @@ namespace backend.src.Services.Employee
                 return Results.Ok(ordersDict.Values);
             });
 
-            // API LẤY TOÀN BỘ LỊCH SỬ ĐƠN HÀNG (ORDER HISTORY)
+            // BẬT / TẮT TRẠNG THÁI MÓN ĐÃ BƯNG (SERVED)
+            app.MapPatch("/api/serving/items/{id:int}/toggle", async (int id, CancellationToken cancellationToken) =>
+            {
+                const string sql = """
+                    UPDATE dbo.OrderDetails
+                    SET Status = CASE WHEN Status = 'Served' THEN 'Ready' ELSE 'Served' END
+                    WHERE OrderDetailID = @OrderDetailID;
+                    """;
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var command = new SqlCommand(sql, connection);
+                command.Parameters.Add("@OrderDetailID", SqlDbType.Int).Value = id;
+
+                return await command.ExecuteNonQueryAsync(cancellationToken) > 0
+                    ? Results.NoContent()
+                    : Results.NotFound();
+            });
+
+            // ĐÁNH DẤU TẤT CẢ MÓN ĐÃ LÊN HẾT (FIX LỖI 404)
+            app.MapPost("/api/serving/orders/{id:int}/mark-all-served", async (int id, CancellationToken cancellationToken) =>
+            {
+                const string sql = """
+                    UPDATE dbo.OrderDetails
+                    SET Status = 'Served'
+                    WHERE OrderID = @OrderID AND Status <> 'Cancelled';
+                    """;
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var command = new SqlCommand(sql, connection);
+                command.Parameters.Add("@OrderID", SqlDbType.Int).Value = id;
+
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return Results.NoContent();
+            });
+
+            // HOÀN TẤT PHỤC VỤ BÀN (CHUYỂN ĐƠN SANG 'Pending' CHỜ THU NGÂN TÍNH TIỀN)
+            app.MapPost("/api/serving/orders/{id:int}/complete", async (int id, CancellationToken cancellationToken) =>
+            {
+                const string sql = """
+                    UPDATE dbo.OrderDetails
+                    SET Status = 'Served'
+                    WHERE OrderID = @OrderID AND Status <> 'Cancelled';
+
+                    UPDATE dbo.Orders
+                    SET Status = 'Pending'
+                    WHERE OrderID = @OrderID;
+                    """;
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var command = new SqlCommand(sql, connection);
+                command.Parameters.Add("@OrderID", SqlDbType.Int).Value = id;
+
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return Results.NoContent();
+            });
+
+            // 6. ORDER HISTORY (LỊCH SỬ ĐƠN HÀNG)
             app.MapGet("/api/orders/history", async (CancellationToken cancellationToken) =>
             {
                 const string sql = """
@@ -466,7 +527,7 @@ namespace backend.src.Services.Employee
                            b.BillID,
                            b.FinalAmount,
                            b.CreatedAt AS CompletedAt,
-                           COALESCE(p.PaymentMethod, N'Tiền mặt') AS PaymentMethod,
+                           COALESCE(p.PaymentMethod, N'Cash') AS PaymentMethod,
                            od.OrderDetailID,
                            mi.ItemName,
                            od.Quantity,
@@ -522,7 +583,6 @@ namespace backend.src.Services.Employee
                     }
                 }
 
-                // Tính lại tổng tiền từ chi tiết món nếu đơn chưa xuất Bill
                 var result = historyDict.Values.Select(o =>
                 {
                     if (o.Total == 0 && o.Items.Count > 0)
@@ -536,59 +596,7 @@ namespace backend.src.Services.Employee
                 return Results.Ok(result);
             });
 
-            app.MapPatch("/api/serving/items/{id:int}/toggle", async (int id, CancellationToken cancellationToken) =>
-            {
-                const string sql = """
-                    UPDATE dbo.OrderDetails
-                    SET Status = CASE WHEN Status = 'Served' THEN 'Ready' ELSE 'Served' END
-                    WHERE OrderDetailID = @OrderDetailID;
-                    """;
-
-                await using var connection = new SqlConnection(connectionString);
-                await connection.OpenAsync(cancellationToken);
-                await using var command = new SqlCommand(sql, connection);
-                command.Parameters.Add("@OrderDetailID", SqlDbType.Int).Value = id;
-
-                return await command.ExecuteNonQueryAsync(cancellationToken) > 0
-                    ? Results.NoContent()
-                    : Results.NotFound();
-            });
-
-            app.MapPost("/api/serving/orders/{id:int}/mark-all-served", async (int id, CancellationToken cancellationToken) =>
-            {
-                const string sql = """
-                    UPDATE dbo.OrderDetails
-                    SET Status = 'Served'
-                    WHERE OrderID = @OrderID AND Status <> 'Cancelled';
-                    """;
-
-                await using var connection = new SqlConnection(connectionString);
-                await connection.OpenAsync(cancellationToken);
-                await using var command = new SqlCommand(sql, connection);
-                command.Parameters.Add("@OrderID", SqlDbType.Int).Value = id;
-
-                await command.ExecuteNonQueryAsync(cancellationToken);
-                return Results.NoContent();
-            });
-
-            app.MapPost("/api/serving/orders/{id:int}/complete", async (int id, CancellationToken cancellationToken) =>
-            {
-                const string sql = """
-                    UPDATE dbo.Orders
-                    SET Status = 'Pending'
-                    WHERE OrderID = @OrderID;
-                    """;
-
-                await using var connection = new SqlConnection(connectionString);
-                await connection.OpenAsync(cancellationToken);
-                await using var command = new SqlCommand(sql, connection);
-                command.Parameters.Add("@OrderID", SqlDbType.Int).Value = id;
-
-                await command.ExecuteNonQueryAsync(cancellationToken);
-                return Results.NoContent();
-            });
-
-            // 6. GET EMPLOYEES & ROLES
+            // 7. GET EMPLOYEES & ROLES
             app.MapGet("/api/employees", async (
                 string? search,
                 string? status,
@@ -682,7 +690,7 @@ namespace backend.src.Services.Employee
         {
             if (string.IsNullOrWhiteSpace(encodedHash)) return false;
 
-            // Hỗ trợ đăng nhập nhanh nếu mật khẩu lưu trực tiếp là 123456
+            // Hỗ trợ đăng nhập trực tiếp nếu hash là 123456
             if (encodedHash == "123456" || encodedHash == password) return true;
 
             var parts = encodedHash.Split('$');
@@ -699,7 +707,6 @@ namespace backend.src.Services.Employee
             catch { return false; }
         }
     }
-   
 
     public sealed record KitchenItemStatusRequest(string Status);
     public sealed record LoginRequest(string Username, string Password);
@@ -718,7 +725,7 @@ namespace backend.src.Services.Employee
         string CreatedAt,
         string? CompletedAt,
         string? PaymentMethod,
-    List<OrderHistoryItemResponse> Items);
+        List<OrderHistoryItemResponse> Items);
 
     public sealed record OrderHistoryItemResponse(string Name, int Qty, decimal Price);
 }
