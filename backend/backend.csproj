@@ -24,6 +24,7 @@
     <Compile Remove="**/obj/**" />
     <Compile Remove="src\Services\Employee\**\*.cs" />
     <Compile Include="src\Services\Employee\EmployeeApiExtensions.cs" />
+    <Compile Include="src\Services\Employee\ShiftManagementApi.cs" />
     <Folder Include="src\Services\Promotion\" />
     <Folder Include="src\Shared\" />
   </ItemGroup>

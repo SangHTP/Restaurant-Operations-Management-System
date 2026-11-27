@@ -58,4 +58,41 @@ export const employeeApi = {
     }),
     getRoles: () => request('/employee-roles'),
     getDepartments: () => request('/departments'),
+    getShifts: () => request('/shifts'),
+    createShift: (shift) => request('/shifts', {
+        method: 'POST',
+        body: JSON.stringify(shift),
+    }),
+    updateShift: (id, shift) => request(`/shifts/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(shift),
+    }),
+    deleteShift: (id) => request(`/shifts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+    }),
+    getShiftEmployees: () => request('/shift-employees'),
+    getShiftSchedule: (weekStart) => request(`/shift-schedules?weekStart=${encodeURIComponent(weekStart)}`),
+    saveShiftSchedule: (weekStart, assignments) => request(`/shift-schedules/${encodeURIComponent(weekStart)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ assignments }),
+    }),
+    publishShiftSchedule: (weekStart) => request(`/shift-schedules/${encodeURIComponent(weekStart)}/publish`, {
+        method: 'POST',
+    }),
+    getShiftRegistrations: (from, to) => request(`/shift-registrations?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+    registerForShift: (registration) => request('/shift-registrations', {
+        method: 'POST',
+        body: JSON.stringify(registration),
+    }),
+    updateShiftRegistration: (id, note) => request(`/shift-registrations/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ note }),
+    }),
+    cancelShiftRegistration: (id) => request(`/shift-registrations/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+    }),
+    reviewShiftRegistration: (id, status) => request(`/shift-registrations/${encodeURIComponent(id)}/review`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+    }),
 };

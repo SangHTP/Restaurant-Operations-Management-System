@@ -141,6 +141,7 @@ namespace backend.src.Services.Employee
             });
 
             MapEmployeeEndpoints(app, connectionString);
+            ShiftManagementApi.Map(app, connectionString);
             return app;
         }
 
@@ -647,6 +648,254 @@ namespace backend.src.Services.Employee
                 return Results.Ok(employees);
             });
 
+            app.MapGet("/api/employees/{id:int}", async (int id, CancellationToken cancellationToken) =>
+            {
+                const string sql = """
+                    SELECT e.EmployeeID, e.FullName, e.Phone, e.Email, e.CreatedAt,
+                           e.RoleID, r.RoleName, e.DepartmentID, d.DepartmentName,
+                           e.Position, e.IsActive
+                    FROM dbo.Employees e
+                    INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
+                    LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
+                    WHERE e.EmployeeID = @EmployeeID;
+                    """;
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var command = new SqlCommand(sql, connection);
+                command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                return await reader.ReadAsync(cancellationToken)
+                    ? Results.Ok(ReadEmployee(reader))
+                    : Results.NotFound(new { message = $"Employee {id} was not found." });
+            });
+
+            app.MapPost("/api/employees", async (
+                EmployeeRequest request,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                var validation = ValidateEmployee(request);
+                if (validation is not null) return Results.ValidationProblem(validation);
+
+                var actorRole = context.User.FindFirstValue(ClaimTypes.Role);
+                if (!IsElevatedRole(actorRole) && actorRole != "Manager") return Results.Forbid();
+                if (IsElevatedRole(request.RoleName) || request.RoleName == "Customer")
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["roleName"] = ["Owner/Admin and Customer records cannot be created through the employee endpoint."]
+                    });
+                }
+
+                if (actorRole == "Manager")
+                {
+                    var managerDepartmentId = GetDepartmentId(context.User);
+                    if (managerDepartmentId is null)
+                        return Results.Problem("Assign this Manager to a department before creating employees.", statusCode: StatusCodes.Status403Forbidden);
+                    if (request.RoleName is not ("Staff" or "Kitchen")) return Results.Forbid();
+                    request = request with { DepartmentId = managerDepartmentId, Status = "Active" };
+                }
+
+                if (request.DepartmentId is null)
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["departmentId"] = ["Choose a department for this employee."]
+                    });
+                }
+                if (!await DepartmentExists(connectionString, request.DepartmentId.Value, cancellationToken))
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["departmentId"] = ["The selected department does not exist."]
+                    });
+                }
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+                if (await EmployeeNameExists(connection, (SqlTransaction)transaction, request.FullName, null, cancellationToken))
+                    return Results.Conflict(new { message = "An employee with this name already exists." });
+
+                const string sql = """
+                    INSERT INTO dbo.Employees (RoleID, FullName, Phone, Email, DepartmentID, Position, IsActive)
+                    OUTPUT INSERTED.EmployeeID
+                    SELECT RoleID, @FullName, @Phone, @Email, @DepartmentID, @Position, @IsActive
+                    FROM dbo.Roles
+                    WHERE RoleName = @RoleName;
+                    """;
+                await using var command = new SqlCommand(sql, connection, (SqlTransaction)transaction);
+                AddEmployeeParameters(command, request);
+                var result = await command.ExecuteScalarAsync(cancellationToken);
+                if (result is null or DBNull)
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["roleName"] = ["The selected role does not exist."]
+                    });
+                }
+
+                var employeeId = Convert.ToInt32(result);
+                await transaction.CommitAsync(cancellationToken);
+                return Results.Created($"/api/employees/{employeeId}", new { employeeId });
+            }).RequireAuthorization();
+
+            app.MapPut("/api/employees/{id:int}", async (
+                int id,
+                EmployeeRequest request,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                var validation = ValidateEmployee(request);
+                if (validation is not null) return Results.ValidationProblem(validation);
+
+                var actorRole = context.User.FindFirstValue(ClaimTypes.Role);
+                if (!IsElevatedRole(actorRole) && actorRole != "Manager") return Results.Forbid();
+                if (IsElevatedRole(request.RoleName) || request.RoleName == "Customer")
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["roleName"] = ["Owner/Admin and Customer roles cannot be assigned through the employee endpoint."]
+                    });
+                }
+
+                if (actorRole == "Manager")
+                {
+                    if (request.RoleName is not ("Staff" or "Kitchen")) return Results.Forbid();
+                    request = request with { DepartmentId = GetDepartmentId(context.User) };
+                }
+                if (request.DepartmentId is null)
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["departmentId"] = ["Choose a department for this employee."]
+                    });
+                }
+                if (!await DepartmentExists(connectionString, request.DepartmentId.Value, cancellationToken))
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["departmentId"] = ["The selected department does not exist."]
+                    });
+                }
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+                var permission = await CanManageEmployeeRecord(
+                    connection,
+                    (SqlTransaction)transaction,
+                    id,
+                    context.User,
+                    cancellationToken);
+                if (!permission.Allowed)
+                {
+                    return permission.NotFound
+                        ? Results.NotFound(new { message = $"Employee {id} was not found." })
+                        : Results.Forbid();
+                }
+                if (await EmployeeNameExists(connection, (SqlTransaction)transaction, request.FullName, id, cancellationToken))
+                    return Results.Conflict(new { message = "An employee with this name already exists." });
+
+                const string sql = """
+                    UPDATE e
+                    SET RoleID = r.RoleID,
+                        FullName = @FullName,
+                        Phone = @Phone,
+                        Email = @Email,
+                        DepartmentID = @DepartmentID,
+                        Position = @Position,
+                        IsActive = @IsActive
+                    FROM dbo.Employees e
+                    INNER JOIN dbo.Roles r ON r.RoleName = @RoleName
+                    WHERE e.EmployeeID = @EmployeeID;
+                    """;
+                await using var command = new SqlCommand(sql, connection, (SqlTransaction)transaction);
+                AddEmployeeParameters(command, request);
+                command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                var affectedRows = await command.ExecuteNonQueryAsync(cancellationToken);
+                if (affectedRows == 0)
+                {
+                    var roleExists = await RoleExists(
+                        connection,
+                        (SqlTransaction)transaction,
+                        request.RoleName,
+                        cancellationToken);
+                    return roleExists
+                        ? Results.NotFound(new { message = $"Employee {id} was not found." })
+                        : Results.ValidationProblem(new Dictionary<string, string[]>
+                        {
+                            ["roleName"] = ["The selected role does not exist."]
+                        });
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+                return Results.NoContent();
+            }).RequireAuthorization();
+
+            app.MapDelete("/api/employees/{id:int}", async (
+                int id,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                var actorRole = context.User.FindFirstValue(ClaimTypes.Role);
+                if (!IsElevatedRole(actorRole) && actorRole != "Manager") return Results.Forbid();
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+                var sqlTransaction = (SqlTransaction)transaction;
+                var permission = await CanManageEmployeeRecord(connection, sqlTransaction, id, context.User, cancellationToken);
+                if (!permission.Allowed)
+                {
+                    return permission.NotFound
+                        ? Results.NotFound(new { message = $"Active employee {id} was not found." })
+                        : Results.Forbid();
+                }
+
+                await using (var employeeCommand = new SqlCommand(
+                    "SELECT 1 FROM dbo.Employees WITH (XLOCK, HOLDLOCK) WHERE EmployeeID = @EmployeeID AND IsActive = 1;",
+                    connection,
+                    sqlTransaction))
+                {
+                    employeeCommand.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                    if (await employeeCommand.ExecuteScalarAsync(cancellationToken) is null)
+                        return Results.NotFound(new { message = $"Active employee {id} was not found." });
+                }
+
+                const string hasHistorySql = """
+                    SELECT CASE WHEN
+                        EXISTS (SELECT 1 FROM dbo.Assignments WHERE EmployeeID = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.WorkAvailabilities WHERE EmployeeID = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.Orders WHERE EmployeeID = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.Bills WHERE CreatedBy = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.Reservations WHERE EmployeeID = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.ActionLogs WHERE EmployeeID = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.Accounts WHERE EmployeeID = @EmployeeID)
+                    THEN 1 ELSE 0 END;
+                    """;
+                await using var historyCommand = new SqlCommand(hasHistorySql, connection, sqlTransaction);
+                historyCommand.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                var hasHistory = Convert.ToInt32(await historyCommand.ExecuteScalarAsync(cancellationToken)) == 1;
+
+                var deleteSql = hasHistory
+                    ? "UPDATE dbo.Employees SET IsActive = 0 WHERE EmployeeID = @EmployeeID AND IsActive = 1;"
+                    : "DELETE FROM dbo.Employees WHERE EmployeeID = @EmployeeID AND IsActive = 1;";
+                await using var deleteCommand = new SqlCommand(deleteSql, connection, sqlTransaction);
+                deleteCommand.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                if (await deleteCommand.ExecuteNonQueryAsync(cancellationToken) == 0)
+                    return Results.NotFound(new { message = $"Active employee {id} was not found." });
+
+                await transaction.CommitAsync(cancellationToken);
+                return Results.Ok(new
+                {
+                    action = hasHistory ? "deactivated" : "deleted",
+                    message = hasHistory
+                        ? "Employee has related work or historical records and was set to Inactive."
+                        : "Employee had no related records and was permanently deleted."
+                });
+            }).RequireAuthorization();
+
             app.MapGet("/api/employee-roles", async (CancellationToken cancellationToken) =>
             {
                 const string sql = "SELECT RoleID AS roleId, RoleName AS roleName, Description AS description FROM dbo.Roles ORDER BY RoleName;";
@@ -676,6 +925,152 @@ namespace backend.src.Services.Employee
                 }
                 return Results.Ok(departments);
             });
+        }
+
+        private static EmployeeResponse ReadEmployee(SqlDataReader reader) => new(
+            reader.GetInt32(0),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+            reader.GetInt32(5),
+            reader.GetString(6),
+            reader.IsDBNull(7) ? null : reader.GetInt32(7),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.GetBoolean(10) ? "Active" : "Inactive");
+
+        private static Dictionary<string, string[]>? ValidateEmployee(EmployeeRequest request)
+        {
+            var errors = new Dictionary<string, string[]>();
+            if (string.IsNullOrWhiteSpace(request.FullName))
+                errors["fullName"] = ["Full name is required."];
+            else if (request.FullName.Trim().Length > 100)
+                errors["fullName"] = ["Full name must not exceed 100 characters."];
+
+            if (string.IsNullOrWhiteSpace(request.Phone))
+                errors["phone"] = ["Phone number is required."];
+            else if (request.Phone.Trim().Length > 15)
+                errors["phone"] = ["Phone number must not exceed 15 characters."];
+
+            if (!string.IsNullOrWhiteSpace(request.Email) &&
+                (request.Email.Length > 100 || !MailAddress.TryCreate(request.Email, out _)))
+                errors["email"] = ["Email must be a valid address of at most 100 characters."];
+
+            if (string.IsNullOrWhiteSpace(request.RoleName) || request.RoleName.Trim().Length > 50)
+                errors["roleName"] = ["A valid role is required."];
+
+            if (request.Position?.Length > 100)
+                errors["position"] = ["Position must not exceed 100 characters."];
+
+            if (request.DepartmentId is <= 0)
+                errors["departmentId"] = ["Department ID must be greater than zero."];
+
+            if (request.Status is not null and not ("Active" or "Inactive"))
+                errors["status"] = ["Status must be Active or Inactive."];
+
+            return errors.Count == 0 ? null : errors;
+        }
+
+        private static void AddEmployeeParameters(SqlCommand command, EmployeeRequest request)
+        {
+            command.Parameters.Add("@RoleName", SqlDbType.NVarChar, 50).Value = request.RoleName.Trim();
+            command.Parameters.Add("@FullName", SqlDbType.NVarChar, 100).Value = request.FullName.Trim();
+            command.Parameters.Add("@Phone", SqlDbType.VarChar, 15).Value = request.Phone.Trim();
+            command.Parameters.Add("@Email", SqlDbType.VarChar, 100).Value =
+                string.IsNullOrWhiteSpace(request.Email) ? DBNull.Value : request.Email.Trim();
+            command.Parameters.Add("@DepartmentID", SqlDbType.Int).Value = request.DepartmentId ?? (object)DBNull.Value;
+            command.Parameters.Add("@Position", SqlDbType.NVarChar, 100).Value =
+                string.IsNullOrWhiteSpace(request.Position) ? DBNull.Value : request.Position.Trim();
+            command.Parameters.Add("@IsActive", SqlDbType.Bit).Value = request.Status != "Inactive";
+        }
+
+        private static async Task<bool> EmployeeNameExists(
+            SqlConnection connection,
+            SqlTransaction transaction,
+            string fullName,
+            int? excludedEmployeeId,
+            CancellationToken cancellationToken)
+        {
+            const string sql = """
+                SELECT CASE WHEN EXISTS (
+                    SELECT 1
+                    FROM dbo.Employees WITH (UPDLOCK, HOLDLOCK)
+                    WHERE LTRIM(RTRIM(FullName)) = @FullName
+                      AND (@ExcludedEmployeeID IS NULL OR EmployeeID <> @ExcludedEmployeeID)
+                ) THEN 1 ELSE 0 END;
+                """;
+            await using var command = new SqlCommand(sql, connection, transaction);
+            command.Parameters.Add("@FullName", SqlDbType.NVarChar, 100).Value = fullName.Trim();
+            command.Parameters.Add("@ExcludedEmployeeID", SqlDbType.Int).Value =
+                excludedEmployeeId ?? (object)DBNull.Value;
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
+        }
+
+        private static async Task<(bool Allowed, bool NotFound)> CanManageEmployeeRecord(
+            SqlConnection connection,
+            SqlTransaction transaction,
+            int employeeId,
+            ClaimsPrincipal actor,
+            CancellationToken cancellationToken)
+        {
+            const string sql = """
+                SELECT r.RoleName, e.DepartmentID
+                FROM dbo.Employees e
+                INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
+                WHERE e.EmployeeID = @EmployeeID AND e.IsActive = 1;
+                """;
+            await using var command = new SqlCommand(sql, connection, transaction);
+            command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = employeeId;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return (false, true);
+
+            var targetRole = reader.GetString(0);
+            int? targetDepartmentId = reader.IsDBNull(1) ? null : reader.GetInt32(1);
+            var actorRole = actor.FindFirstValue(ClaimTypes.Role);
+            if (IsElevatedRole(targetRole)) return (false, false);
+            if (IsElevatedRole(actorRole)) return (true, false);
+            if (actorRole != "Manager") return (false, false);
+
+            var managerDepartmentId = GetDepartmentId(actor);
+            return managerDepartmentId is not null &&
+                targetDepartmentId == managerDepartmentId &&
+                targetRole is "Staff" or "Kitchen"
+                    ? (true, false)
+                    : (false, false);
+        }
+
+        private static bool IsElevatedRole(string? roleName) => roleName is "Owner" or "Admin";
+
+        private static int? GetDepartmentId(ClaimsPrincipal user) =>
+            int.TryParse(user.FindFirstValue("departmentId"), out var departmentId) ? departmentId : null;
+
+        private static async Task<bool> DepartmentExists(
+            string connectionString,
+            int departmentId,
+            CancellationToken cancellationToken)
+        {
+            await using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new SqlCommand(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.Departments WHERE DepartmentID = @DepartmentID) THEN 1 ELSE 0 END;",
+                connection);
+            command.Parameters.Add("@DepartmentID", SqlDbType.Int).Value = departmentId;
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
+        }
+
+        private static async Task<bool> RoleExists(
+            SqlConnection connection,
+            SqlTransaction transaction,
+            string roleName,
+            CancellationToken cancellationToken)
+        {
+            await using var command = new SqlCommand(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.Roles WHERE RoleName = @RoleName) THEN 1 ELSE 0 END;",
+                connection,
+                transaction);
+            command.Parameters.Add("@RoleName", SqlDbType.NVarChar, 50).Value = roleName.Trim();
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
         }
 
         public static string HashPassword(string password)
@@ -712,6 +1107,7 @@ namespace backend.src.Services.Employee
     public sealed record LoginRequest(string Username, string Password);
     public sealed record KitchenTicketResponse(int OrderId, string Table, string Server, DateTime? CreatedAt, List<KitchenTicketItemResponse> Items);
     public sealed record KitchenTicketItemResponse(int Id, string Name, int Quantity, string? Note, string Status);
+    public sealed record EmployeeRequest(string FullName, string Phone, string? Email, string RoleName, int? DepartmentId, string? Position, string? Status);
     public sealed record EmployeeResponse(int EmployeeId, string FullName, string Phone, string? Email, DateTime? CreatedAt, int RoleId, string RoleName, int? DepartmentId, string? DepartmentName, string? Position, string Status);
     public sealed record ServingOrderResponse(int Id, string Table, string Server, string Status, string CreatedAt, List<ServingItemResponse> Items);
     public sealed record ServingItemResponse(int Id, string Name, int Qty, string Status, bool Served);

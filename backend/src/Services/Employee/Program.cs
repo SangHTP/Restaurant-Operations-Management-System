@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using backend.src.Services.Employee;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.Data.SqlClient;
@@ -63,7 +64,7 @@ builder.Services
                 INNER JOIN dbo.Accounts a ON a.EmployeeID = e.EmployeeID
                 INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
                 LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                WHERE e.EmployeeID = @EmployeeID;
+                WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
                 """;
             await using var connection = new SqlConnection(connectionString);
             await connection.OpenAsync(context.HttpContext.RequestAborted);
@@ -495,6 +496,12 @@ app.MapPost("/api/employees", async (EmployeeRequest request, HttpContext contex
         });
     }
 
+    await using var connection = new SqlConnection(connectionString);
+    await connection.OpenAsync(cancellationToken);
+    await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+    if (await EmployeeNameExists(connection, (SqlTransaction)transaction, request.FullName, null, cancellationToken))
+        return Results.Conflict(new { message = "An employee with this name already exists." });
+
     const string sql = """
         INSERT INTO dbo.Employees (RoleID, FullName, Phone, Email, DepartmentID, Position, IsActive)
         OUTPUT INSERTED.EmployeeID
@@ -502,9 +509,7 @@ app.MapPost("/api/employees", async (EmployeeRequest request, HttpContext contex
         FROM dbo.Roles
         WHERE RoleName = @RoleName;
         """;
-    await using var connection = new SqlConnection(connectionString);
-    await connection.OpenAsync(cancellationToken);
-    await using var command = new SqlCommand(sql, connection);
+    await using var command = new SqlCommand(sql, connection, (SqlTransaction)transaction);
     AddEmployeeParameters(command, request);
     var result = await command.ExecuteScalarAsync(cancellationToken);
     if (result is null or DBNull)
@@ -515,7 +520,9 @@ app.MapPost("/api/employees", async (EmployeeRequest request, HttpContext contex
         });
     }
 
-    return Results.Created($"/api/employees/{Convert.ToInt32(result)}", new { employeeId = Convert.ToInt32(result) });
+    var employeeId = Convert.ToInt32(result);
+    await transaction.CommitAsync(cancellationToken);
+    return Results.Created($"/api/employees/{employeeId}", new { employeeId });
 }).RequireAuthorization();
 
 app.MapPut("/api/employees/{id:int}", async (int id, EmployeeRequest request, HttpContext context, CancellationToken cancellationToken) =>
@@ -555,6 +562,12 @@ app.MapPut("/api/employees/{id:int}", async (int id, EmployeeRequest request, Ht
         });
     }
 
+    await using var connection = new SqlConnection(connectionString);
+    await connection.OpenAsync(cancellationToken);
+    await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+    if (await EmployeeNameExists(connection, (SqlTransaction)transaction, request.FullName, id, cancellationToken))
+        return Results.Conflict(new { message = "An employee with this name already exists." });
+
     const string sql = """
         UPDATE e
         SET RoleID = r.RoleID,
@@ -568,15 +581,13 @@ app.MapPut("/api/employees/{id:int}", async (int id, EmployeeRequest request, Ht
         INNER JOIN dbo.Roles r ON r.RoleName = @RoleName
         WHERE e.EmployeeID = @EmployeeID;
         """;
-    await using var connection = new SqlConnection(connectionString);
-    await connection.OpenAsync(cancellationToken);
-    await using var command = new SqlCommand(sql, connection);
+    await using var command = new SqlCommand(sql, connection, (SqlTransaction)transaction);
     AddEmployeeParameters(command, request);
     command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
     var affectedRows = await command.ExecuteNonQueryAsync(cancellationToken);
     if (affectedRows == 0)
     {
-        var roleExists = await RoleExists(connection, request.RoleName, cancellationToken);
+        var roleExists = await RoleExists(connection, request.RoleName, cancellationToken, (SqlTransaction)transaction);
         return roleExists
             ? Results.NotFound(new { message = $"Employee {id} was not found." })
             : Results.ValidationProblem(new Dictionary<string, string[]>
@@ -584,6 +595,7 @@ app.MapPut("/api/employees/{id:int}", async (int id, EmployeeRequest request, Ht
                 ["roleName"] = ["The selected role does not exist."]
             });
     }
+    await transaction.CommitAsync(cancellationToken);
     return Results.NoContent();
 }).RequireAuthorization();
 
@@ -1165,6 +1177,8 @@ app.MapGet("/api/departments", async (CancellationToken cancellationToken) =>
     return Results.Ok(departments);
 });
 
+ShiftManagementApi.Map(app, connectionString);
+
 app.Run();
 
 static EmployeeResponse ReadEmployee(SqlDataReader reader) => new(
@@ -1223,6 +1237,28 @@ static void AddEmployeeParameters(SqlCommand command, EmployeeRequest request)
     command.Parameters.Add("@Position", SqlDbType.NVarChar, 100).Value =
         string.IsNullOrWhiteSpace(request.Position) ? DBNull.Value : request.Position.Trim();
     command.Parameters.Add("@IsActive", SqlDbType.Bit).Value = request.Status != "Inactive";
+}
+
+static async Task<bool> EmployeeNameExists(
+    SqlConnection connection,
+    SqlTransaction transaction,
+    string fullName,
+    int? excludedEmployeeId,
+    CancellationToken cancellationToken)
+{
+    const string sql = """
+        SELECT CASE WHEN EXISTS (
+            SELECT 1
+            FROM dbo.Employees WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(FullName)) = @FullName
+              AND (@ExcludedEmployeeID IS NULL OR EmployeeID <> @ExcludedEmployeeID)
+        ) THEN 1 ELSE 0 END;
+        """;
+    await using var command = new SqlCommand(sql, connection, transaction);
+    command.Parameters.Add("@FullName", SqlDbType.NVarChar, 100).Value = fullName.Trim();
+    command.Parameters.Add("@ExcludedEmployeeID", SqlDbType.Int).Value =
+        excludedEmployeeId ?? (object)DBNull.Value;
+    return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
 }
 
 static async Task<bool> RoleExists(

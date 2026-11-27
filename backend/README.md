@@ -15,6 +15,7 @@ Run these scripts against `RestaurantDB_Final` after creating the base schema:
 1. `database/EmployeeManagementMigration.sql` adds employee active-status and position columns and seeds the roles used by the API.
 2. `database/AccountManagementMigration.sql` adds username, password-hash, and active-status columns to Customers for Customer account management.
 3. `database/DepartmentManagementMigration.sql` seeds the sample `Front of House`, `Kitchen`, and `Cashier` departments.
+4. `database/ShiftManagementMigration.sql` adds shift capacity and registration settings, assignment publisher/status metadata, and registration notes. Run it before using Shift Management. Manager weekly assignments are saved as drafts and become visible to Staff/Kitchen only after publication. Voluntary registrations are stored separately in `WorkAvailabilities`; approving a registration does not create an assignment.
 
 ## Configure and run
 
