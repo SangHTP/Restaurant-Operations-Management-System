@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Check, Eye, EyeOff, Mail } from 'lucide-react';
+import { ArrowLeft, Check, Eye, EyeOff, Mail, RefreshCw, ShieldCheck } from 'lucide-react';
 import logoApp from '../../assets/logo/logo.png';
+import { authApi } from '../../api/authApi';
 import IconGlyph from '../../components/common/IconGlyph';
 
 export default function ForgotPassword() {
@@ -9,84 +10,170 @@ export default function ForgotPassword() {
     const [step, setStep] = useState(1); // 1: Enter Email, 2: Enter OTP, 3: New Password, 4: Success
     const [email, setEmail] = useState('');
     const [otpCode, setOtpCode] = useState(['', '', '', '', '', '']);
+    const otpInputRefs = useRef([]);
+
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
+    const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
     const [isLoading, setIsLoading] = useState(false);
     const [errorMessage, setErrorMessage] = useState('');
     const [successMessage, setSuccessMessage] = useState('');
 
-    // Countdown timer for Resend OTP
-    const [resendTimer, setResendTimer] = useState(60);
+    // Countdown timer for Resend OTP (300 seconds = 5 minutes)
+    const [resendTimer, setResendTimer] = useState(300);
+    const [canResend, setCanResend] = useState(false);
+
     useEffect(() => {
         let timer;
         if (step === 2 && resendTimer > 0) {
             timer = setInterval(() => setResendTimer((prev) => prev - 1), 1000);
+        } else if (resendTimer === 0) {
+            setCanResend(true);
         }
         return () => clearInterval(timer);
     }, [step, resendTimer]);
 
-    // Step 1: Submit Email
-    const handleSendEmail = (e) => {
-        e.preventDefault();
-        if (!email) return;
-        setErrorMessage('');
-        setIsLoading(true);
-
-        setTimeout(() => {
-            setIsLoading(false);
-            setStep(2);
-            setResendTimer(60);
-        }, 1000);
+    const formatTimer = (seconds) => {
+        const mins = Math.floor(seconds / 60);
+        const secs = seconds % 60;
+        return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
     };
 
-    // Step 2: Submit OTP Code
-    const handleOtpChange = (index, value) => {
-        if (value.length > 1) value = value.slice(-1);
-        const newOtp = [...otpCode];
-        newOtp[index] = value;
-        setOtpCode(newOtp);
-
-        // Auto-focus next input field
-        if (value && index < 5) {
-            const nextInput = document.getElementById(`otp-input-${index + 1}`);
-            if (nextInput) nextInput.focus();
-        }
-    };
-
-    const handleVerifyOtp = (e) => {
-        e.preventDefault();
-        setErrorMessage('');
-        setIsLoading(true);
-
-        setTimeout(() => {
-            setIsLoading(false);
-            setStep(3);
-        }, 1000);
-    };
-
-    // Step 3: Submit New Password
-    const handleResetPassword = (e) => {
+    // Step 1: Submit Customer Email to receive OTP
+    const handleSendEmail = async (e) => {
         e.preventDefault();
         setErrorMessage('');
         setSuccessMessage('');
-        if (newPassword !== confirmPassword) {
-            setErrorMessage('New password and confirm password do not match. Please verify both fields.');
+
+        const cleanEmail = email.trim();
+        if (!cleanEmail) {
+            setErrorMessage('Please enter your registered customer email address.');
             return;
         }
-        setIsLoading(true);
 
-        setTimeout(() => {
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRegex.test(cleanEmail)) {
+            setErrorMessage('Invalid email address format! Please enter a valid email (e.g. name@example.com).');
+            return;
+        }
+
+        setIsLoading(true);
+        try {
+            const res = await authApi.forgotPasswordSendOtp(cleanEmail);
+            setSuccessMessage(res.message || `A verification code has been sent to: ${cleanEmail}`);
+            setStep(2);
+            setResendTimer(300);
+            setCanResend(false);
+            setOtpCode(['', '', '', '', '', '']);
+            setTimeout(() => {
+                if (otpInputRefs.current[0]) otpInputRefs.current[0].focus();
+            }, 300);
+        } catch (err) {
+            setErrorMessage(err.message || 'Unable to send OTP verification email. Please check your email address.');
+        } finally {
             setIsLoading(false);
-            setStep(4);
-        }, 1200);
+        }
     };
 
-    const handleResendCode = () => {
-        setResendTimer(60);
+    // Step 2: OTP Input Change & Submit
+    const handleOtpChange = (index, value) => {
+        if (isNaN(value)) return;
+
+        const newOtp = [...otpCode];
+        newOtp[index] = value.substring(value.length - 1);
+        setOtpCode(newOtp);
+
+        // Auto-focus next input field
+        if (value && index < 5 && otpInputRefs.current[index + 1]) {
+            otpInputRefs.current[index + 1].focus();
+        }
+    };
+
+    const handleOtpKeyDown = (index, e) => {
+        if (e.key === 'Backspace' && !otpCode[index] && index > 0 && otpInputRefs.current[index - 1]) {
+            otpInputRefs.current[index - 1].focus();
+        }
+    };
+
+    const handleOtpPaste = (e) => {
+        e.preventDefault();
+        const pastedData = e.clipboardData.getData('text').trim();
+        if (/^\d{6}$/.test(pastedData)) {
+            const newOtp = pastedData.split('');
+            setOtpCode(newOtp);
+            if (otpInputRefs.current[5]) otpInputRefs.current[5].focus();
+        }
+    };
+
+    const handleVerifyOtp = async (e) => {
+        e.preventDefault();
         setErrorMessage('');
-        setSuccessMessage(`A new 6-digit verification code has been dispatched to: ${email}`);
-        setTimeout(() => setSuccessMessage(''), 5000);
+        setSuccessMessage('');
+
+        const otpString = otpCode.join('');
+        if (otpString.length !== 6) {
+            setErrorMessage('Please enter all 6 digits of the verification code!');
+            return;
+        }
+
+        setIsLoading(true);
+        try {
+            const res = await authApi.forgotPasswordVerifyOtp(email.trim(), otpString);
+            setSuccessMessage(res.message || 'Verification successful! You can now create your new password.');
+            setStep(3);
+        } catch (err) {
+            setErrorMessage(err.message || 'Incorrect or expired OTP code. Please try again.');
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const handleResendCode = async () => {
+        setErrorMessage('');
+        setSuccessMessage('');
+        setIsLoading(true);
+        try {
+            const res = await authApi.forgotPasswordSendOtp(email.trim());
+            setSuccessMessage(res.message || `A new verification code has been dispatched to: ${email}`);
+            setResendTimer(300);
+            setCanResend(false);
+            setOtpCode(['', '', '', '', '', '']);
+            if (otpInputRefs.current[0]) otpInputRefs.current[0].focus();
+        } catch (err) {
+            setErrorMessage(err.message || 'Error resending verification code.');
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    // Step 3: Submit New Password
+    const handleResetPassword = async (e) => {
+        e.preventDefault();
+        setErrorMessage('');
+        setSuccessMessage('');
+
+        if (newPassword.length < 6) {
+            setErrorMessage('New password must be at least 6 characters long.');
+            return;
+        }
+
+        if (newPassword !== confirmPassword) {
+            setErrorMessage('New password and confirm password do not match. Please check both fields.');
+            return;
+        }
+
+        setIsLoading(true);
+        try {
+            const res = await authApi.forgotPasswordReset(email.trim(), newPassword, confirmPassword);
+            setSuccessMessage(res.message || 'Password updated successfully!');
+            setStep(4);
+        } catch (err) {
+            setErrorMessage(err.message || 'Failed to reset password. Please try again.');
+        } finally {
+            setIsLoading(false);
+        }
     };
 
     return (
@@ -117,10 +204,10 @@ export default function ForgotPassword() {
                         </h2>
                         <div className="w-32 h-[1px] bg-gradient-to-r from-transparent via-[#D9C6A5]/50 to-transparent my-4"></div>
                         <span className="font-sans text-[10px] font-extrabold tracking-[0.25em] text-[#D9C6A5] uppercase">
-                            Account Recovery
+                            Customer Password Recovery
                         </span>
                         <p className="font-serif italic text-xs text-[#fff8e7]/80 font-light mt-3 max-w-[220px] leading-relaxed">
-                            &ldquo;Don&apos;t worry, we&apos;ll help you get back on track.&rdquo;
+                            &ldquo;Don&apos;t worry, we&apos;ll help you recover your account.&rdquo;
                         </p>
                         <div className="w-20 h-[1px] bg-gradient-to-r from-transparent via-[#D9C6A5]/30 to-transparent my-4"></div>
                         <div className="font-sans text-[10px] font-extrabold text-[#D9C6A5]/90 tracking-[0.2em] uppercase flex items-center gap-2">
@@ -154,19 +241,19 @@ export default function ForgotPassword() {
                         {/* STEP 1: ENTER EMAIL */}
                         {step === 1 && (
                             <>
-                                <div className="mb-8">
+                                <div className="mb-6">
                                     <h1 className="font-serif text-3xl sm:text-4xl font-extrabold text-[#0b132b] tracking-wide">
-                                        RESET PASSWORD
+                                        FORGOT PASSWORD
                                     </h1>
                                     <p className="font-sans text-xs text-slate-500 font-semibold mt-1.5 leading-relaxed">
-                                        Enter your email address below and we&apos;ll send you a 6-digit verification code.
+                                        Enter your registered customer email address below to receive a 6-digit OTP verification code.
                                     </p>
                                 </div>
 
                                 <form onSubmit={handleSendEmail} className="space-y-4 font-sans">
                                     <div>
                                         <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5">
-                                            Email Address
+                                            Customer Email Address *
                                         </label>
                                         <div className="relative flex items-center">
                                             <div className="absolute left-3.5 pointer-events-none text-slate-400">
@@ -189,9 +276,13 @@ export default function ForgotPassword() {
                                         className="w-full mt-2 bg-gradient-to-r from-[#D9C6A5] via-[#EADBC8] to-[#D9C6A5] bg-[length:200%_auto] hover:bg-right text-[#0b132b] font-black text-xs uppercase tracking-widest py-3.5 px-4 rounded-xl shadow-md shadow-amber-900/10 hover:shadow-xl hover:shadow-[#D9C6A5]/30 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300 disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
                                     >
                                         {isLoading ? (
-                                            <span>SENDING CODE...</span>
+                                            <span className="flex items-center gap-2">
+                                                <RefreshCw className="w-4 h-4 animate-spin" /> SENDING VERIFICATION CODE...
+                                            </span>
                                         ) : (
-                                            <span>SEND CODE</span>
+                                            <span className="flex items-center gap-2">
+                                                <Mail className="w-4 h-4" /> SEND VERIFICATION CODE
+                                            </span>
                                         )}
                                     </button>
                                 </form>
@@ -201,12 +292,12 @@ export default function ForgotPassword() {
                         {/* STEP 2: ENTER VERIFICATION CODE */}
                         {step === 2 && (
                             <>
-                                <div className="mb-8">
+                                <div className="mb-6">
                                     <h1 className="font-serif text-3xl sm:text-4xl font-extrabold text-[#0b132b] tracking-wide">
-                                        VERIFY CODE
+                                        VERIFY OTP CODE
                                     </h1>
                                     <p className="font-sans text-xs text-slate-500 font-semibold mt-1.5 leading-relaxed">
-                                        We have sent a 6-digit verification code to <br />
+                                        We have sent a 6-digit OTP verification code to <br />
                                         <strong className="text-slate-800 font-bold">{email}</strong>
                                     </p>
                                 </div>
@@ -214,46 +305,56 @@ export default function ForgotPassword() {
                                 <form onSubmit={handleVerifyOtp} className="space-y-5 font-sans">
                                     <div>
                                         <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2.5 text-center">
-                                            Enter 6-Digit Code
+                                            Enter 6-Digit OTP Code
                                         </label>
-                                        <div className="flex justify-center gap-2">
+                                        <div className="flex justify-center gap-2" onPaste={handleOtpPaste}>
                                             {otpCode.map((digit, idx) => (
                                                 <input
                                                     key={idx}
-                                                    id={`otp-input-${idx}`}
+                                                    ref={(el) => (otpInputRefs.current[idx] = el)}
                                                     type="text"
                                                     maxLength="1"
                                                     value={digit}
                                                     onChange={(e) => handleOtpChange(idx, e.target.value)}
+                                                    onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                                                     className="w-11 h-12 text-center font-mono font-bold text-lg bg-white/90 border border-stone-200/80 rounded-xl focus:ring-2 focus:ring-[#D9C6A5] focus:outline-none transition shadow-xs"
                                                 />
                                             ))}
                                         </div>
                                     </div>
 
-                                    <div className="text-center text-xs text-slate-500">
-                                        {resendTimer > 0 ? (
-                                            <span>Resend code in <strong className="text-amber-800 font-bold">{resendTimer}s</strong></span>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                onClick={handleResendCode}
-                                                className="font-bold text-amber-800 hover:text-amber-900 hover:underline cursor-pointer"
-                                            >
-                                                Resend verification code
-                                            </button>
-                                        )}
+                                    <div className="flex items-center justify-between text-xs bg-slate-100/80 p-3 rounded-xl border border-slate-200">
+                                        <div className="flex items-center gap-2 text-slate-600 font-medium">
+                                            <span>Code expires in:</span>
+                                            <span className="font-mono font-bold text-rose-600 text-sm">
+                                                {formatTimer(resendTimer)}
+                                            </span>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            onClick={handleResendCode}
+                                            disabled={!canResend || isLoading}
+                                            className={`font-bold text-xs transition cursor-pointer flex items-center gap-1 ${canResend && !isLoading ? 'text-[#0b132b] hover:underline' : 'text-slate-400 cursor-not-allowed'}`}
+                                        >
+                                            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+                                            Resend Code
+                                        </button>
                                     </div>
 
                                     <button
                                         type="submit"
-                                        disabled={isLoading}
-                                        className="w-full bg-gradient-to-r from-[#D9C6A5] via-[#EADBC8] to-[#D9C6A5] bg-[length:200%_auto] hover:bg-right text-[#0b132b] font-black text-xs uppercase tracking-widest py-3.5 px-4 rounded-xl shadow-md shadow-amber-900/10 hover:shadow-xl hover:shadow-[#D9C6A5]/30 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300 disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
+                                        disabled={isLoading || otpCode.join('').length !== 6}
+                                        className="w-full bg-gradient-to-r from-[#D9C6A5] via-[#EADBC8] to-[#D9C6A5] bg-[length:200%_auto] hover:bg-right text-[#0b132b] font-black text-xs uppercase tracking-widest py-3.5 px-4 rounded-xl shadow-md shadow-amber-900/10 hover:shadow-xl hover:shadow-[#D9C6A5]/30 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
                                     >
                                         {isLoading ? (
-                                            <span>VERIFYING...</span>
+                                            <span className="flex items-center gap-2">
+                                                <RefreshCw className="w-4 h-4 animate-spin" /> VERIFYING OTP...
+                                            </span>
                                         ) : (
-                                            <span>VERIFY CODE</span>
+                                            <span className="flex items-center gap-2">
+                                                <ShieldCheck className="w-4 h-4" /> VERIFY OTP CODE
+                                            </span>
                                         )}
                                     </button>
 
@@ -271,24 +372,25 @@ export default function ForgotPassword() {
                         {/* STEP 3: CREATE NEW PASSWORD */}
                         {step === 3 && (
                             <>
-                                <div className="mb-8">
+                                <div className="mb-6">
                                     <h1 className="font-serif text-3xl sm:text-4xl font-extrabold text-[#0b132b] tracking-wide">
                                         NEW PASSWORD
                                     </h1>
                                     <p className="font-sans text-xs text-slate-500 font-semibold mt-1.5 leading-relaxed">
-                                        Verification successful! Please create your new password below.
+                                        Verification successful! Please create your new password for <strong className="text-slate-800">{email}</strong>.
                                     </p>
                                 </div>
 
                                 <form onSubmit={handleResetPassword} className="space-y-4 font-sans">
                                     <div>
                                         <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5">
-                                            New Password
+                                            New Password *
                                         </label>
                                         <div className="relative flex items-center">
                                             <input
                                                 type={showPassword ? 'text' : 'password'}
                                                 required
+                                                minLength={6}
                                                 placeholder="••••••••"
                                                 value={newPassword}
                                                 onChange={(e) => setNewPassword(e.target.value)}
@@ -311,12 +413,13 @@ export default function ForgotPassword() {
 
                                     <div>
                                         <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5">
-                                            Confirm New Password
+                                            Confirm New Password *
                                         </label>
                                         <div className="relative flex items-center">
                                             <input
-                                                type={showPassword ? 'text' : 'password'}
+                                                type={showConfirmPassword ? 'text' : 'password'}
                                                 required
+                                                minLength={6}
                                                 placeholder="••••••••"
                                                 value={confirmPassword}
                                                 onChange={(e) => setConfirmPassword(e.target.value)}
@@ -324,11 +427,11 @@ export default function ForgotPassword() {
                                             />
                                             <button
                                                 type="button"
-                                                onClick={() => setShowPassword(!showPassword)}
+                                                onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                                                 className="absolute right-3 text-slate-400 hover:text-slate-700 transition cursor-pointer p-1"
-                                                title={showPassword ? "Hide password" : "Show password"}
+                                                title={showConfirmPassword ? "Hide password" : "Show password"}
                                             >
-                                                {showPassword ? (
+                                                {showConfirmPassword ? (
                                                     <EyeOff className="w-4 h-4" aria-hidden="true" />
                                                 ) : (
                                                     <Eye className="w-4 h-4" aria-hidden="true" />
@@ -343,7 +446,9 @@ export default function ForgotPassword() {
                                         className="w-full mt-2 bg-gradient-to-r from-[#D9C6A5] via-[#EADBC8] to-[#D9C6A5] bg-[length:200%_auto] hover:bg-right text-[#0b132b] font-black text-xs uppercase tracking-widest py-3.5 px-4 rounded-xl shadow-md shadow-amber-900/10 hover:shadow-xl hover:shadow-[#D9C6A5]/30 hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300 disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
                                     >
                                         {isLoading ? (
-                                            <span>RESETTING...</span>
+                                            <span className="flex items-center gap-2">
+                                                <RefreshCw className="w-4 h-4 animate-spin" /> RESETTING PASSWORD...
+                                            </span>
                                         ) : (
                                             <span>RESET PASSWORD</span>
                                         )}
