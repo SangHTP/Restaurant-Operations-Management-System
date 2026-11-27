@@ -35,6 +35,7 @@ export const kitchenApi = {
     getTickets: () => request('/kitchen/tickets'),
     updateItemStatus: (id, status) => request(`/kitchen/items/${encodeURIComponent(id)}/status`, {
         method: 'PATCH',
+        credentials: 'include',
         body: JSON.stringify({ status }),
     }),
 };
