@@ -43,8 +43,10 @@ namespace backend.src.Services.Employee
                     {
                         var principal = context.Principal;
                         var identity = principal?.Identity as ClaimsIdentity;
-                        var employeeIdValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-                        if (identity is null || !int.TryParse(employeeIdValue, out var employeeId))
+                        var idValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                        var accountType = principal?.FindFirstValue("accountType") ?? "Employee";
+
+                        if (identity is null || !int.TryParse(idValue, out var id))
                         {
                             context.RejectPrincipal();
                             await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -62,29 +64,59 @@ namespace backend.src.Services.Employee
                             """;
                         await using var connection = new SqlConnection(connectionString);
                         await connection.OpenAsync(context.HttpContext.RequestAborted);
-                        await using var command = new SqlCommand(sql, connection);
-                        command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = employeeId;
-                        await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
-                        if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
-                        {
-                            context.RejectPrincipal();
-                            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                            return;
-                        }
 
-                        var existingRole = identity.FindFirst(ClaimTypes.Role);
-                        if (existingRole is not null) identity.RemoveClaim(existingRole);
-                        identity.AddClaim(new Claim(ClaimTypes.Role, reader.GetString(0)));
-                        foreach (var claimType in new[] { "departmentId", "departmentName" })
+                        if (string.Equals(accountType, "Customer", StringComparison.OrdinalIgnoreCase))
                         {
-                            var existingClaim = identity.FindFirst(claimType);
-                            if (existingClaim is not null) identity.RemoveClaim(existingClaim);
+                            const string customerSql = """
+                                SELECT c.CustomerID
+                                FROM dbo.Customers c
+                                INNER JOIN dbo.Accounts a ON a.AccountID = c.AccountID
+                                WHERE c.CustomerID = @CustomerID AND a.IsActive = 1;
+                                """;
+                            await using var command = new SqlCommand(customerSql, connection);
+                            command.Parameters.Add("@CustomerID", SqlDbType.Int).Value = id;
+                            await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                            if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
+                            {
+                                context.RejectPrincipal();
+                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                return;
+                            }
                         }
-                        if (!reader.IsDBNull(1))
+                        else
                         {
-                            identity.AddClaim(new Claim("departmentId", reader.GetInt32(1).ToString()));
-                            if (!reader.IsDBNull(2))
-                                identity.AddClaim(new Claim("departmentName", reader.GetString(2)));
+                            const string employeeSql = """
+                                SELECT r.RoleName, e.DepartmentID, d.DepartmentName
+                                FROM dbo.Employees e
+                                INNER JOIN dbo.Accounts a ON a.AccountID = e.AccountID
+                                INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
+                                LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
+                                WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
+                                """;
+                            await using var command = new SqlCommand(employeeSql, connection);
+                            command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = id;
+                            await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                            if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
+                            {
+                                context.RejectPrincipal();
+                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                return;
+                            }
+
+                            var existingRole = identity.FindFirst(ClaimTypes.Role);
+                            if (existingRole is not null) identity.RemoveClaim(existingRole);
+                            identity.AddClaim(new Claim(ClaimTypes.Role, reader.GetString(0)));
+                            foreach (var claimType in new[] { "departmentId", "departmentName" })
+                            {
+                                var existingClaim = identity.FindFirst(claimType);
+                                if (existingClaim is not null) identity.RemoveClaim(existingClaim);
+                            }
+                            if (!reader.IsDBNull(1))
+                            {
+                                identity.AddClaim(new Claim("departmentId", reader.GetInt32(1).ToString()));
+                                if (!reader.IsDBNull(2))
+                                    identity.AddClaim(new Claim("departmentName", reader.GetString(2)));
+                            }
                         }
                     };
                 });
@@ -110,7 +142,7 @@ namespace backend.src.Services.Employee
                 {
                     app.Logger.LogError(exception, "A database operation failed.");
                     context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-                    await context.Response.WriteAsJsonAsync(new { message = "The employee service could not complete the database operation." });
+                    await context.Response.WriteAsJsonAsync(new { message = "The authentication service could not complete the database operation." });
                 }
             });
 
