@@ -18,18 +18,25 @@ export default function Login() {
         setIsLoading(true);
         setErrorMessage('');
         try {
-            const user = await loginWithCredentials(formData.username, formData.password);
-            const userRole = user?.roleName || user?.role || 'Customer';
-            const isCustomer = userRole === 'Customer' || user?.accountType === 'Customer';
+            const loggedInUser = await loginWithCredentials(formData.username, formData.password);
 
-            if (isCustomer) {
-                // Redirect Customer to Landing Page ('/')
-                navigate('/');
-            } else if (['Owner', 'Admin', 'Manager'].includes(userRole)) {
-                // Redirect Management to Account/Analytics Dashboard
-                navigate('/dashboard/accounts');
+            // Lấy role an toàn từ user trả về, nếu không có thì đọc từ context hoặc form
+            const rawRole = loggedInUser?.role || loggedInUser?.roleName || loggedInUser?.accountType || '';
+            const role = rawRole.toLowerCase().trim();
+
+            console.log("Logged in user:", loggedInUser, "Role detected:", role);
+
+            if (role === 'customer') {
+                navigate('/'); // Khách hàng -> Về trang khách
+            } else if (['owner', 'admin', 'manager'].includes(role)) {
+                navigate('/dashboard'); // Quản lý cấp cao -> Về Dashboard tổng
+            } else if (role === 'kitchen') {
+                navigate('/dashboard/kitchen'); // Bếp -> Vào thẳng KDS
+            } else if (role === 'cashier') {
+                navigate('/dashboard/billing'); // Thu ngân -> Vào quầy thu ngân
+            } else if (role === 'staff' || role === 'bartender') {
+                navigate('/dashboard/tables'); // Phục vụ -> Vào sơ đồ bàn
             } else {
-                // Redirect other Employee roles to Dashboard Profile
                 navigate('/dashboard/profile');
             }
         } catch (error) {
