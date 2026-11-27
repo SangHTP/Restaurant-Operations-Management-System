@@ -312,7 +312,7 @@ public class OrdersController : ControllerBase
                         ? null
                         : item.Note.Trim(),
 
-                    Status = "Chờ chế biến",
+                    Status = "Pending",
                     OrderTime = now
                 };
 

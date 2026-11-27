@@ -19,8 +19,12 @@ namespace backend.Controllers
         [HttpGet("pending-orders")]
         public async Task<IActionResult> GetPendingOrders()
         {
+            // Lấy tất cả các đơn CHƯA HOÀN TẤT và CHƯA BỊ HỦY
             var orders = await (from o in _context.Set<Order>()
-                                where o.Status == "Chờ thanh toán" || o.Status == "Đang phục vụ"
+                                where o.Status != "Completed"
+                                   && o.Status != "Cancelled"
+                                   && o.Status != "Đã hoàn thành"
+                                   && o.Status != "Đã hủy"
                                 join ot in _context.Set<OrderTable>() on o.OrderID equals ot.OrderID into ots
                                 from ot in ots.DefaultIfEmpty()
                                 join t in _context.Set<Table>() on ot.TableID equals t.TableID into ts
@@ -31,13 +35,14 @@ namespace backend.Controllers
                                     o.OrderID,
                                     o.OrderTime,
                                     o.Status,
-                                    TableName = t != null ? t.TableName : "Mang về / Bàn trống",
+                                    TableName = t != null ? t.TableName : "Bàn #" + (ot != null ? ot.TableID.ToString() : "Mang về"),
                                     Items = (from od in _context.Set<OrderDetail>()
                                              where od.OrderID == o.OrderID
-                                             join m in _context.Set<MenuItem>() on od.MenuItemID equals m.MenuItemID
+                                             join m in _context.Set<MenuItem>() on od.MenuItemID equals m.MenuItemID into ms
+                                             from m in ms.DefaultIfEmpty()
                                              select new
                                              {
-                                                 m.ItemName,
+                                                 ItemName = m != null ? m.ItemName : "Món #" + od.MenuItemID,
                                                  od.Quantity,
                                                  od.UnitPrice,
                                                  Total = od.Quantity * od.UnitPrice
@@ -199,7 +204,7 @@ namespace backend.Controllers
             var order = await _context.Set<Order>().FindAsync(dto.OrderID);
             if (order != null)
             {
-                order.Status = "Đã hoàn thành";
+                order.Status = "Completed";
             }
 
             await _context.SaveChangesAsync();

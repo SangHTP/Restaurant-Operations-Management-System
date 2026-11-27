@@ -11,9 +11,6 @@ namespace RestaurantAPI.Controllers;
 [Route("api/[controller]")]
 public class ReportsController : ControllerBase
 {
-    private const string PaidStatus = "Thành công";
-    private const string CancelledStatus = "Đã hủy";
-    private const string CompletedStatus = "Đã hoàn thành";
     private readonly AppDbContext _context;
 
     public ReportsController(AppDbContext context)
@@ -28,38 +25,48 @@ public class ReportsController : ControllerBase
         var today = DateTime.Today;
         var tomorrow = today.AddDays(1);
         var monthStart = new DateTime(today.Year, today.Month, 1);
-        var paidBills = from payment in _context.Payments.AsNoTracking()
-                        where payment.Status == PaidStatus
-                        join bill in _context.Bills.AsNoTracking() on payment.BillID equals bill.BillID
-                        select bill;
+
+        // ĐÃ SỬA: Đọc trực tiếp từ bảng Bills (vì mọi hóa đơn được tạo đều là đã thanh toán)
+        var paidBills = _context.Bills.AsNoTracking();
 
         var todayBills = await paidBills
             .Where(bill => bill.CreatedAt >= today && bill.CreatedAt < tomorrow)
             .Select(bill => new { bill.FinalAmount, bill.CreatedAt, bill.OrderID })
             .ToListAsync();
+
         var monthBills = await paidBills
             .Where(bill => bill.CreatedAt >= monthStart && bill.CreatedAt < tomorrow)
             .Select(bill => bill.FinalAmount)
             .ToListAsync();
+
         var chartFrom = today.AddDays(-6);
         var chartBills = await paidBills
             .Where(bill => bill.CreatedAt >= chartFrom && bill.CreatedAt < tomorrow)
             .Select(bill => new { bill.FinalAmount, bill.CreatedAt, bill.OrderID })
             .ToListAsync();
+
+        // ĐÃ SỬA: Kiểm tra cả Cancelled và Đã hủy
         var reservationsToday = await _context.Reservations
             .CountAsync(reservation => reservation.ReservationTime >= today
                 && reservation.ReservationTime < tomorrow
-                && reservation.Status != CancelledStatus);
+                && reservation.Status != "Cancelled" && reservation.Status != "Đã hủy");
+
         var averageRating = await _context.Feedbacks
             .Where(feedback => !feedback.IsHidden)
             .Select(feedback => (double?)feedback.Rating)
             .AverageAsync() ?? 0;
+
         var totalTables = await _context.Tables.CountAsync();
+
+        // ĐÃ SỬA: Hỗ trợ cả trạng thái tiếng Anh ('Occupied', 'Reserved', 'Merged') và tiếng Việt cũ
         var activeTables = await _context.Tables.CountAsync(table =>
+            table.Status == "Occupied" || table.Status == "Reserved" || table.Status == "Merged" ||
             table.Status == "Đã sử dụng" || table.Status == "Đang phục vụ" || table.Status == "Đã đặt");
+
         var orderCountsByDay = chartBills
             .GroupBy(bill => bill.CreatedAt.Date)
             .ToDictionary(group => group.Key, group => group.Select(bill => bill.OrderID).Distinct().Count());
+
         var revenueByDay = chartBills
             .GroupBy(bill => bill.CreatedAt.Date)
             .ToDictionary(group => group.Key, group => group.Sum(bill => bill.FinalAmount));
@@ -101,19 +108,19 @@ public class ReportsController : ControllerBase
         if (!TryGetDateRange(filter, out var rangeStart, out var until, out var error))
             return BadRequest(new { message = error });
 
-        var bills = await (from payment in _context.Payments.AsNoTracking()
-                           where payment.Status == PaidStatus
-                           join bill in _context.Bills.AsNoTracking() on payment.BillID equals bill.BillID
-                           where bill.CreatedAt >= rangeStart && bill.CreatedAt < until
-                           select new
-                           {
-                               bill.OrderID,
-                               bill.CreatedAt,
-                               bill.SubTotal,
-                               bill.DiscountAmount,
-                               bill.TaxAmount,
-                               bill.FinalAmount
-                           }).ToListAsync();
+        // ĐÃ SỬA: Không phụ thuộc vào bảng Payments
+        var bills = await _context.Bills.AsNoTracking()
+            .Where(bill => bill.CreatedAt >= rangeStart && bill.CreatedAt < until)
+            .Select(bill => new
+            {
+                bill.OrderID,
+                bill.CreatedAt,
+                bill.SubTotal,
+                bill.DiscountAmount,
+                bill.TaxAmount,
+                bill.FinalAmount
+            }).ToListAsync();
+
         var byDay = bills.GroupBy(bill => bill.CreatedAt.Date)
             .OrderBy(group => group.Key)
             .Select(group => new RevenueByDayDto
@@ -123,9 +130,8 @@ public class ReportsController : ControllerBase
                 OrderCount = group.Select(bill => bill.OrderID).Distinct().Count()
             })
             .ToList();
-        var promotionBills = await (from payment in _context.Payments.AsNoTracking()
-                                    where payment.Status == PaidStatus
-                                    join bill in _context.Bills.AsNoTracking() on payment.BillID equals bill.BillID
+
+        var promotionBills = await (from bill in _context.Bills.AsNoTracking()
                                     join promotion in _context.Promotions.AsNoTracking()
                                         on bill.PromotionID equals promotion.PromotionID
                                     where bill.CreatedAt >= rangeStart && bill.CreatedAt < until
@@ -142,6 +148,7 @@ public class ReportsController : ControllerBase
                                         UsageCount = promotionGroup.Count(),
                                         TotalDiscount = promotionGroup.Sum(row => row.bill.DiscountAmount)
                                     }).ToListAsync();
+
         var subtotal = bills.Sum(bill => bill.SubTotal);
         var totalDiscount = bills.Sum(bill => bill.DiscountAmount);
         var totalTax = bills.Sum(bill => bill.TaxAmount);
@@ -218,6 +225,7 @@ public class ReportsController : ControllerBase
             .Where(order => order.OrderTime >= rangeStart && order.OrderTime < until)
             .Select(order => new { order.OrderID, order.Status, order.OrderTime })
             .ToListAsync();
+
         var groupedStatuses = orders.GroupBy(order => order.Status)
             .Select(group => new OrderByStatusDto
             {
@@ -227,15 +235,16 @@ public class ReportsController : ControllerBase
             })
             .OrderByDescending(group => group.Count)
             .ToList();
-        var completed = orders.Count(order => order.Status == CompletedStatus);
-        var cancelled = orders.Count(order => order.Status == CancelledStatus);
-        var paidAmounts = await (from bill in _context.Bills.AsNoTracking()
-                                 join payment in _context.Payments.AsNoTracking()
-                                     on bill.BillID equals payment.BillID
-                                 where payment.Status == PaidStatus
-                                     && bill.CreatedAt >= rangeStart && bill.CreatedAt < until
-                                 select new { bill.OrderID, bill.FinalAmount })
+
+        // ĐÃ SỬA: Kiểm tra cả Completed, Cancelled và tiếng Việt cũ
+        var completed = orders.Count(order => order.Status == "Completed" || order.Status == "Đã hoàn thành");
+        var cancelled = orders.Count(order => order.Status == "Cancelled" || order.Status == "Đã hủy");
+
+        var paidAmounts = await _context.Bills.AsNoTracking()
+            .Where(bill => bill.CreatedAt >= rangeStart && bill.CreatedAt < until)
+            .Select(bill => new { bill.OrderID, bill.FinalAmount })
             .ToListAsync();
+
         var orderCount = orders.Count;
 
         return Ok(new OrderStatisticsDto
@@ -259,10 +268,7 @@ public class ReportsController : ControllerBase
         });
     }
 
-    /// <summary>
-    /// UC-45: View table usage. Usage rate represents the percentage of days
-    /// with at least one non-cancelled order during the selected period.
-    /// </summary>
+    /// <summary>UC-45: View table usage.</summary>
     [HttpGet("tables")]
     public async Task<ActionResult<TableUsageStatisticsDto>> GetTableUsage([FromQuery] ReportFilterDto filter)
     {
@@ -271,9 +277,11 @@ public class ReportsController : ControllerBase
 
         var days = (until - rangeStart).TotalDays;
         var orders = await _context.Orders.AsNoTracking()
-            .Where(order => order.OrderTime >= rangeStart && order.OrderTime < until && order.Status != CancelledStatus)
+            .Where(order => order.OrderTime >= rangeStart && order.OrderTime < until
+                && order.Status != "Cancelled" && order.Status != "Đã hủy")
             .Select(order => new { order.OrderID, order.OrderTime })
             .ToListAsync();
+
         var orderIds = orders.Select(order => order.OrderID).ToList();
         var orderTables = orderIds.Count == 0
             ? new List<TableOrderRow>()
@@ -290,12 +298,11 @@ public class ReportsController : ControllerBase
                          AreaName = area.AreaName,
                          OrderID = orderTable.OrderID
                      }).ToListAsync();
-        var paidRevenueByOrder = await (from bill in _context.Bills.AsNoTracking()
-                                        join payment in _context.Payments.AsNoTracking()
-                                            on bill.BillID equals payment.BillID
-                                        where payment.Status == PaidStatus && orderIds.Contains(bill.OrderID)
-                                        select new { bill.OrderID, bill.FinalAmount })
+
+        var paidRevenueByOrder = await _context.Bills.AsNoTracking()
+            .Where(bill => orderIds.Contains(bill.OrderID))
             .ToDictionaryAsync(row => row.OrderID, row => row.FinalAmount);
+
         var tables = await _context.Tables.AsNoTracking()
             .Select(table => new
             {
@@ -306,6 +313,7 @@ public class ReportsController : ControllerBase
                 AreaName = table.Area != null ? table.Area.AreaName : string.Empty
             })
             .ToListAsync();
+
         var usageRows = tables.Select(table =>
         {
             var usage = orderTables.Where(row => row.TableID == table.TableID).ToList();
@@ -327,6 +335,7 @@ public class ReportsController : ControllerBase
                 UsageRate = days == 0 ? 0 : Math.Round(activeDays * 100d / days, 2)
             };
         }).ToList();
+
         var byArea = tables.GroupBy(table => new { table.AreaID, table.AreaName })
             .Select(group =>
             {
@@ -362,13 +371,16 @@ public class ReportsController : ControllerBase
         var soldItems = await (from detail in _context.OrderDetails.AsNoTracking()
                                join order in _context.Orders.AsNoTracking() on detail.OrderID equals order.OrderID
                                where detail.OrderTime >= reportDate && detail.OrderTime < until
-                                   && order.Status != CancelledStatus && detail.Status != CancelledStatus
+                                   && order.Status != "Cancelled" && order.Status != "Đã hủy"
+                                   && detail.Status != "Cancelled" && detail.Status != "Đã hủy"
                                group detail by detail.MenuItemID into itemGroup
                                select new { MenuItemID = itemGroup.Key, Quantity = itemGroup.Sum(item => item.Quantity) })
             .ToListAsync();
+
         var inventory = await _context.DailyInventories.AsNoTracking()
             .Where(row => row.Date == reportDate)
             .ToDictionaryAsync(row => row.MenuItemID);
+
         var soldItemIds = soldItems.Select(sold => sold.MenuItemID).ToList();
         var items = await _context.MenuItems.AsNoTracking()
             .Where(item => item.IsActive || soldItemIds.Contains(item.MenuItemID))
@@ -379,6 +391,7 @@ public class ReportsController : ControllerBase
                 CategoryName = item.Category != null ? item.Category.CategoryName : null
             })
             .ToListAsync();
+
         var soldByItem = soldItems.ToDictionary(item => item.MenuItemID, item => item.Quantity);
         var rows = items.Select(item =>
         {
@@ -412,7 +425,8 @@ public class ReportsController : ControllerBase
                              join order in _context.Orders.AsNoTracking() on detail.OrderID equals order.OrderID
                              join menuItem in _context.MenuItems.AsNoTracking() on detail.MenuItemID equals menuItem.MenuItemID
                              where order.OrderTime >= rangeStart && order.OrderTime < until
-                                 && order.Status != CancelledStatus && detail.Status != CancelledStatus
+                                 && order.Status != "Cancelled" && order.Status != "Đã hủy"
+                                 && detail.Status != "Cancelled" && detail.Status != "Đã hủy"
                              select new ServiceStatusDetailDto
                              {
                                  OrderDetailID = detail.OrderDetailID,
@@ -449,17 +463,19 @@ public class ReportsController : ControllerBase
                 DepartmentName = employee.Department != null ? employee.Department.DepartmentName : null
             })
             .ToListAsync();
+
         var orders = await _context.Orders.AsNoTracking()
             .Where(order => order.OrderTime >= rangeStart && order.OrderTime < until)
             .Select(order => new { order.OrderID, order.EmployeeID, order.Status })
             .ToListAsync();
+
+        // ĐÃ SỬA: Lấy trực tiếp từ bảng Bills
         var paidRevenue = await (from bill in _context.Bills.AsNoTracking()
-                                 join payment in _context.Payments.AsNoTracking()
-                                     on bill.BillID equals payment.BillID
                                  join order in _context.Orders.AsNoTracking() on bill.OrderID equals order.OrderID
-                                 where payment.Status == PaidStatus && bill.CreatedAt >= rangeStart && bill.CreatedAt < until
+                                 where bill.CreatedAt >= rangeStart && bill.CreatedAt < until
                                  select new { order.EmployeeID, bill.FinalAmount })
             .ToListAsync();
+
         var shiftCounts = await _context.Assignments.AsNoTracking()
             .Where(assignment => assignment.ShiftDate >= rangeStart.Date && assignment.ShiftDate < until)
             .GroupBy(assignment => assignment.EmployeeID)
@@ -476,8 +492,8 @@ public class ReportsController : ControllerBase
                 RoleName = employee.RoleName,
                 DepartmentName = employee.DepartmentName,
                 TotalOrders = employeeOrders.Count,
-                CompletedOrders = employeeOrders.Count(order => order.Status == CompletedStatus),
-                CancelledOrders = employeeOrders.Count(order => order.Status == CancelledStatus),
+                CompletedOrders = employeeOrders.Count(order => order.Status == "Completed" || order.Status == "Đã hoàn thành"),
+                CancelledOrders = employeeOrders.Count(order => order.Status == "Cancelled" || order.Status == "Đã hủy"),
                 TotalRevenue = paidRevenue.Where(row => row.EmployeeID == employee.EmployeeID).Sum(row => row.FinalAmount),
                 ShiftsWorked = shiftCounts.GetValueOrDefault(employee.EmployeeID, 0)
             };
@@ -503,16 +519,17 @@ public class ReportsController : ControllerBase
                 promotion.DiscountValue
             })
             .ToListAsync();
-        var paidBills = await (from payment in _context.Payments.AsNoTracking()
-                               where payment.Status == PaidStatus
-                               join bill in _context.Bills.AsNoTracking() on payment.BillID equals bill.BillID
-                               where bill.CreatedAt >= rangeStart && bill.CreatedAt < until && bill.PromotionID.HasValue
-                               select new
-                               {
-                                   PromotionID = bill.PromotionID!.Value,
-                                   bill.DiscountAmount,
-                                   bill.FinalAmount
-                               }).ToListAsync();
+
+        // ĐÃ SỬA: Lấy trực tiếp từ bảng Bills
+        var paidBills = await _context.Bills.AsNoTracking()
+            .Where(bill => bill.CreatedAt >= rangeStart && bill.CreatedAt < until && bill.PromotionID.HasValue)
+            .Select(bill => new
+            {
+                PromotionID = bill.PromotionID!.Value,
+                bill.DiscountAmount,
+                bill.FinalAmount
+            }).ToListAsync();
+
         var report = promotions.Select(promotion =>
         {
             var usage = paidBills.Where(bill => bill.PromotionID == promotion.PromotionID).ToList();
@@ -575,7 +592,8 @@ public class ReportsController : ControllerBase
                 join order in _context.Orders.AsNoTracking() on detail.OrderID equals order.OrderID
                 join item in _context.MenuItems.AsNoTracking() on detail.MenuItemID equals item.MenuItemID
                 where detail.OrderTime >= rangeStart && detail.OrderTime < until
-                    && order.Status != CancelledStatus && detail.Status != CancelledStatus
+                    && order.Status != "Cancelled" && order.Status != "Đã hủy"
+                    && detail.Status != "Cancelled" && detail.Status != "Đã hủy"
                 group new { detail, order } by new
                 {
                     item.MenuItemID,
@@ -603,78 +621,79 @@ public class ReportsController : ControllerBase
         switch (reportType)
         {
             case "revenue":
-            {
-                var result = RequireReport(await GetRevenueReport(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Date", "Revenue", "Order count" } };
-                rows.AddRange(result.Details.Select(row => new[] { row.Date, row.Revenue.ToString(), row.OrderCount.ToString() }));
-                rows.Add(new[] { "TOTAL", result.NetRevenue.ToString(), result.TotalOrders.ToString() });
-                return rows;
-            }
+                {
+                    var result = RequireReport(await GetRevenueReport(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Date", "Revenue", "Order count" } };
+                    rows.AddRange(result.Details.Select(row => new[] { row.Date, row.Revenue.ToString(), row.OrderCount.ToString() }));
+                    rows.Add(new[] { "TOTAL", result.NetRevenue.ToString(), result.TotalOrders.ToString() });
+                    return rows;
+                }
             case "dishes":
-            {
-                var best = await GetBestSellingDishes(rangeStart, until.AddTicks(-1));
-                var worst = RequireReport(await GetWorstSellers(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Ranking", "Dish", "Quantity sold", "Revenue" } };
-                rows.AddRange(best.Select(item => new[] { "Best", item.ItemName, item.TotalQuantitySold.ToString(), item.TotalRevenue.ToString() }));
-                rows.AddRange(worst.Select(item => new[] { "Worst", item.ItemName, item.TotalQuantitySold.ToString(), item.TotalRevenue.ToString() }));
-                return rows;
-            }
+                {
+                    var best = await GetBestSellingDishes(rangeStart, until.AddTicks(-1));
+                    var worst = RequireReport(await GetWorstSellers(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Ranking", "Dish", "Quantity sold", "Revenue" } };
+                    rows.AddRange(best.Select(item => new[] { "Best", item.ItemName, item.TotalQuantitySold.ToString(), item.TotalRevenue.ToString() }));
+                    rows.AddRange(worst.Select(item => new[] { "Worst", item.ItemName, item.TotalQuantitySold.ToString(), item.TotalRevenue.ToString() }));
+                    return rows;
+                }
             case "orders":
-            {
-                var report = RequireReport(await GetOrderStatistics(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Status", "Count", "Percentage" } };
-                rows.AddRange(report.ByStatus.Select(row => new[] { row.Status, row.Count.ToString(), row.Percentage.ToString() }));
-                return rows;
-            }
+                {
+                    var report = RequireReport(await GetOrderStatistics(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Status", "Count", "Percentage" } };
+                    rows.AddRange(report.ByStatus.Select(row => new[] { row.Status, row.Count.ToString(), row.Percentage.ToString() }));
+                    return rows;
+                }
             case "tables":
-            {
-                var report = RequireReport(await GetTableUsage(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Area", "Tables", "Usage count", "Revenue" } };
-                rows.AddRange(report.ByArea.Select(row => new[] { row.AreaName, row.TotalTables.ToString(), row.TotalUsageTimes.ToString(), row.TotalRevenue.ToString() }));
-                return rows;
-            }
+                {
+                    var report = RequireReport(await GetTableUsage(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Area", "Tables", "Usage count", "Revenue" } };
+                    rows.AddRange(report.ByArea.Select(row => new[] { row.AreaName, row.TotalTables.ToString(), row.TotalUsageTimes.ToString(), row.TotalRevenue.ToString() }));
+                    return rows;
+                }
             case "quantities":
-            {
-                var sales = await (from detail in _context.OrderDetails.AsNoTracking()
-                                   join order in _context.Orders.AsNoTracking() on detail.OrderID equals order.OrderID
-                                   join item in _context.MenuItems.AsNoTracking() on detail.MenuItemID equals item.MenuItemID
-                                   where detail.OrderTime >= rangeStart && detail.OrderTime < until
-                                       && order.Status != CancelledStatus && detail.Status != CancelledStatus
-                                   select new { detail.OrderTime, item.ItemName, detail.Quantity })
-                    .ToListAsync();
-                var rows = new List<string[]> { new[] { "Date", "Dish", "Sold quantity" } };
-                rows.AddRange(sales.GroupBy(row => new { Date = row.OrderTime.Date, row.ItemName })
-                    .OrderBy(group => group.Key.Date)
-                    .ThenBy(group => group.Key.ItemName)
-                    .Select(group => new[]
-                    {
+                {
+                    var sales = await (from detail in _context.OrderDetails.AsNoTracking()
+                                       join order in _context.Orders.AsNoTracking() on detail.OrderID equals order.OrderID
+                                       join item in _context.MenuItems.AsNoTracking() on detail.MenuItemID equals item.MenuItemID
+                                       where detail.OrderTime >= rangeStart && detail.OrderTime < until
+                                           && order.Status != "Cancelled" && order.Status != "Đã hủy"
+                                           && detail.Status != "Cancelled" && detail.Status != "Đã hủy"
+                                       select new { detail.OrderTime, item.ItemName, detail.Quantity })
+                        .ToListAsync();
+                    var rows = new List<string[]> { new[] { "Date", "Dish", "Sold quantity" } };
+                    rows.AddRange(sales.GroupBy(row => new { Date = row.OrderTime.Date, row.ItemName })
+                        .OrderBy(group => group.Key.Date)
+                        .ThenBy(group => group.Key.ItemName)
+                        .Select(group => new[]
+                        {
                         group.Key.Date.ToString("yyyy-MM-dd"),
                         group.Key.ItemName,
                         group.Sum(row => row.Quantity).ToString()
-                    }));
-                return rows;
-            }
+                        }));
+                    return rows;
+                }
             case "service":
-            {
-                var report = RequireReport(await GetServiceStatus(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Order time", "Dish", "Quantity", "Status", "Note" } };
-                rows.AddRange(report.Details.Select(row => new[] { row.OrderTime.ToString("yyyy-MM-dd HH:mm:ss"), row.ItemName, row.Quantity.ToString(), row.Status, row.Note ?? string.Empty }));
-                return rows;
-            }
+                {
+                    var report = RequireReport(await GetServiceStatus(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Order time", "Dish", "Quantity", "Status", "Note" } };
+                    rows.AddRange(report.Details.Select(row => new[] { row.OrderTime.ToString("yyyy-MM-dd HH:mm:ss"), row.ItemName, row.Quantity.ToString(), row.Status, row.Note ?? string.Empty }));
+                    return rows;
+                }
             case "employees":
-            {
-                var report = RequireReport(await GetEmployeePerformance(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Employee", "Role", "Orders", "Completed", "Cancelled", "Revenue", "Shifts" } };
-                rows.AddRange(report.Employees.Select(row => new[] { row.FullName, row.RoleName ?? string.Empty, row.TotalOrders.ToString(), row.CompletedOrders.ToString(), row.CancelledOrders.ToString(), row.TotalRevenue.ToString(), row.ShiftsWorked.ToString() }));
-                return rows;
-            }
+                {
+                    var report = RequireReport(await GetEmployeePerformance(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Employee", "Role", "Orders", "Completed", "Cancelled", "Revenue", "Shifts" } };
+                    rows.AddRange(report.Employees.Select(row => new[] { row.FullName, row.RoleName ?? string.Empty, row.TotalOrders.ToString(), row.CompletedOrders.ToString(), row.CancelledOrders.ToString(), row.TotalRevenue.ToString(), row.ShiftsWorked.ToString() }));
+                    return rows;
+                }
             case "promotions":
-            {
-                var report = RequireReport(await GetPromotionEffectiveness(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
-                var rows = new List<string[]> { new[] { "Code", "Promotion", "Usage count", "Discount given", "Revenue generated" } };
-                rows.AddRange(report.Promotions.Select(row => new[] { row.Code, row.PromotionName ?? string.Empty, row.UsageCount.ToString(), row.TotalDiscountGiven.ToString(), row.TotalRevenueGenerated.ToString() }));
-                return rows;
-            }
+                {
+                    var report = RequireReport(await GetPromotionEffectiveness(new ReportFilterDto { FromDate = rangeStart, ToDate = until.AddTicks(-1) }));
+                    var rows = new List<string[]> { new[] { "Code", "Promotion", "Usage count", "Discount given", "Revenue generated" } };
+                    rows.AddRange(report.Promotions.Select(row => new[] { row.Code, row.PromotionName ?? string.Empty, row.UsageCount.ToString(), row.TotalDiscountGiven.ToString(), row.TotalRevenueGenerated.ToString() }));
+                    return rows;
+                }
             default:
                 return null;
         }
