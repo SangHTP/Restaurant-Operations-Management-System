@@ -1,14 +1,47 @@
-import { useState } from 'react';
-import { mockFoods } from "../../data/mockFoods";
+import { useEffect, useState } from 'react';
+import { getMenuItems, getCategories } from "../../api/menuApi";
 import { Search, Star, MapPin } from 'lucide-react';
 import IconGlyph from '../../components/common/IconGlyph';
 
 export default function CustomerHome() {
     const [selectedCat, setSelectedCat] = useState('all');
+    const [foods, setFoods] = useState([]);
+    const [categories, setCategories] = useState([]);
+    const [searchQuery, setSearchQuery] = useState('');
+
+    useEffect(() => {
+        let active = true;
+        Promise.all([getMenuItems(), getCategories()])
+            .then(([items, cats]) => {
+                if (!active) return;
+                setFoods(items
+                    .filter((item) => item.isActive !== false)
+                    .map((item) => ({
+                        id: item.menuItemID ?? item.MenuItemID,
+                        name: item.itemName ?? item.ItemName ?? '',
+                        categoryId: String(item.categoryID ?? item.CategoryID ?? ''),
+                        price: Number(item.price ?? item.Price ?? 0),
+                        image: item.imageUrl ?? item.ImageUrl ?? '',
+                    }))
+                    .filter((item) => item.id != null));
+                setCategories(cats.map((cat) => ({
+                    id: String(cat.categoryID ?? cat.CategoryID),
+                    name: cat.categoryName ?? cat.CategoryName ?? '',
+                    icon: '🍽️',
+                })));
+            })
+            .catch(() => {
+                if (active) {
+                    setFoods([]);
+                    setCategories([]);
+                }
+            });
+        return () => { active = false; };
+    }, []);
 
     const filteredFoods = selectedCat === 'all'
-        ? FOODS
-        : FOODS.filter(f => f.categoryId === selectedCat);
+        ? foods
+        : foods.filter(f => f.categoryId === selectedCat);
 
     return (
         <div>
@@ -18,6 +51,8 @@ export default function CustomerHome() {
                     <div className="relative flex-1">
                         <input
                             type="text"
+                            value={searchQuery}
+                            onChange={(event) => setSearchQuery(event.target.value)}
                             placeholder="Search dishes and restaurant offers..."
                             className="w-full bg-gray-100 border-none rounded-xl py-3 pl-10 pr-4 text-sm focus:ring-2 focus:ring-red-500"
                         />
@@ -56,7 +91,9 @@ export default function CustomerHome() {
             <div className="max-w-7xl mx-auto px-4 pb-12">
                 <h2 className="text-xl font-bold text-gray-900 mb-4">Today's Delicious Picks</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {filteredFoods.map(food => (
+                    {filteredFoods
+                        .filter((food) => food.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+                        .map(food => (
                         <div key={food.id} className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-sm hover:shadow-md transition">
                             <img src={food.image} alt={food.name} className="w-full h-48 object-cover" />
                             <div className="p-4">

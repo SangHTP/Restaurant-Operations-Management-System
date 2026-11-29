@@ -3,6 +3,8 @@ import { useAuth } from '../../context/AuthContext';
 import IconGlyph from '../../components/common/IconGlyph';
 import { MessageSquareText, Pencil, Star } from 'lucide-react';
 import { customerReservationsApi, reservationFeedbackApi } from '../../api/reservationFeedbackApi';
+import { getTables } from '../../api/tableApi';
+import { getMenuItems } from '../../api/menuApi';
 
 const statusStyles = {
     Confirmed: { bg: 'bg-emerald-100', text: 'text-emerald-800', border: 'border-emerald-300', dot: 'bg-emerald-500' },
@@ -18,6 +20,11 @@ const mapReservationStatus = (status, canReview) => {
     return 'Pending';
 };
 
+const toLocalDateTimeInputValue = (date) => {
+    const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+    return localDate.toISOString().slice(0, 16);
+};
+
 export default function MyReservations() {
     const { currentUser } = useAuth();
     const [reservations, setReservations] = useState([]);
@@ -27,12 +34,20 @@ export default function MyReservations() {
     const [selectedRes, setSelectedRes] = useState(null);
     const [toast, setToast] = useState('');
     const [confirmCancel, setConfirmCancel] = useState(null);
+    const [isCancelling, setIsCancelling] = useState(false);
     const [reviews, setReviews] = useState({});
     const [reviewModal, setReviewModal] = useState(null);
     const [reviewDraft, setReviewDraft] = useState({ rating: 5, comment: '' });
+    const [bookingDraft, setBookingDraft] = useState({ reservationTime: '', numberOfGuests: 2, tableID: '' });
+    const [tables, setTables] = useState([]);
+    const [menuItems, setMenuItems] = useState([]);
+    const [preorderQuantities, setPreorderQuantities] = useState({});
+    const [isBooking, setIsBooking] = useState(false);
+    const [showBookingForm, setShowBookingForm] = useState(false);
+    const earliestBookingTime = toLocalDateTimeInputValue(new Date(Date.now() + 60_000));
 
     const loadReservations = async () => {
-        if (!currentUser?.email) {
+        if (currentUser?.role !== 'Customer' || !currentUser.customerId) {
             setLoadError('Sign in with a customer account to view your bookings.');
             setIsLoading(false);
             return;
@@ -41,7 +56,7 @@ export default function MyReservations() {
         setIsLoading(true);
         setLoadError('');
         try {
-            const result = await customerReservationsApi.list(currentUser.email);
+            const result = await customerReservationsApi.list();
             const mapped = result.map(reservation => ({
                 id: `RES-${reservation.reservationID}`,
                 reservationID: reservation.reservationID,
@@ -52,9 +67,12 @@ export default function MyReservations() {
                 tableNumber: reservation.tableName || 'Unassigned',
                 status: mapReservationStatus(reservation.status, reservation.canReview),
                 canReview: reservation.canReview,
+                canCancel: reservation.canCancel,
                 note: '',
                 createdAt: '',
                 feedback: reservation.feedback,
+                preorderID: reservation.preorderID,
+                preorderItems: reservation.preorderItems || [],
             }));
             setReservations(mapped);
             setReviews(Object.fromEntries(mapped
@@ -73,7 +91,21 @@ export default function MyReservations() {
 
     useEffect(() => {
         loadReservations();
-    }, [currentUser?.email]);
+    }, [currentUser?.customerId]);
+
+    useEffect(() => {
+        let active = true;
+        Promise.all([getTables(), getMenuItems()])
+            .then(([tableResult, menuResult]) => {
+                if (!active) return;
+                setTables(tableResult);
+                setMenuItems(menuResult.filter(item => item.isActive ?? item.IsActive ?? true));
+            })
+            .catch(error => {
+                if (active) setLoadError(error.message || 'Could not load tables and menu.');
+            });
+        return () => { active = false; };
+    }, []);
 
     const showToast = (msg) => {
         setToast(msg);
@@ -81,16 +113,48 @@ export default function MyReservations() {
     };
 
     const handleCancelReservation = async (reservation) => {
+        setIsCancelling(true);
         try {
-            await customerReservationsApi.cancel(reservation.reservationID, currentUser.email);
+            await customerReservationsApi.cancel(reservation.reservationID);
             setReservations(prev => prev.map(item =>
-                item.id === reservation.id ? { ...item, status: 'Cancelled' } : item
+                item.id === reservation.id ? { ...item, status: 'Cancelled', canCancel: false } : item
             ));
-            if (selectedRes?.id === reservation.id) setSelectedRes(prev => ({ ...prev, status: 'Cancelled' }));
+            if (selectedRes?.id === reservation.id) {
+                setSelectedRes(prev => ({ ...prev, status: 'Cancelled', canCancel: false }));
+            }
             setConfirmCancel(null);
             showToast(`Reservation ${reservation.id} has been cancelled successfully.`);
         } catch (error) {
             showToast(error.message || 'Could not cancel this reservation.');
+        } finally {
+            setIsCancelling(false);
+        }
+    };
+
+    const handleCreateReservation = async (event) => {
+        event.preventDefault();
+        setIsBooking(true);
+        try {
+            await customerReservationsApi.create({
+                reservationTime: bookingDraft.reservationTime,
+                numberOfGuests: Number(bookingDraft.numberOfGuests),
+                tableID: Number(bookingDraft.tableID),
+                preorderItems: Object.entries(preorderQuantities)
+                    .filter(([, quantity]) => Number(quantity) > 0)
+                    .map(([menuItemID, quantity]) => ({
+                        menuItemID: Number(menuItemID),
+                        quantity: Number(quantity),
+                    })),
+            });
+            setShowBookingForm(false);
+            setBookingDraft({ reservationTime: '', numberOfGuests: 2, tableID: '' });
+            setPreorderQuantities({});
+            showToast('Your reservation request has been submitted.');
+            await loadReservations();
+        } catch (error) {
+            showToast(error.message || 'Could not create your reservation.');
+        } finally {
+            setIsBooking(false);
         }
     };
 
@@ -169,6 +233,14 @@ export default function MyReservations() {
                     <p className="text-xs text-[#8995AD] mt-1.5">
                         View and manage your upcoming and past dining reservations at Lumière.
                     </p>
+                    <button
+                        type="button"
+                        onClick={() => setShowBookingForm(true)}
+                        disabled={currentUser?.role !== 'Customer' || !currentUser.customerId}
+                        className="mt-5 rounded-xl border border-[#DCC8A8]/50 bg-white/10 px-4 py-2.5 text-xs font-bold text-[#DCC8A8] transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                        Make a reservation
+                    </button>
                 </div>
 
                 {/* Quick Stats */}
@@ -309,6 +381,23 @@ export default function MyReservations() {
                                     <p className="font-bold text-slate-800 mt-0.5">Table {selectedRes.tableNumber}</p>
                                 </div>
 
+                                {selectedRes.preorderItems.length > 0 && (
+                                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
+                                        <span className="block text-[10px] font-bold uppercase text-amber-700">Pre-order dishes</span>
+                                        <ul className="mt-1 space-y-1">
+                                            {selectedRes.preorderItems.map(item => (
+                                                <li key={item.menuItemID} className="text-xs text-slate-700">
+                                                    {item.quantity} × {item.itemName} · {(Number(item.unitPrice) * item.quantity).toLocaleString()} VND
+                                                    {item.note ? ` — ${item.note}` : ''}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                        <p className="mt-2 text-[10px] font-semibold text-amber-800">
+                                            {selectedRes.preorderID ? 'Sent to kitchen after staff confirmation.' : 'Waiting for staff confirmation; not sent to kitchen.'}
+                                        </p>
+                                    </div>
+                                )}
+
                                 {selectedRes.note && (
                                     <div className="bg-amber-50 p-3 rounded-2xl border border-amber-200">
                                         <span className="text-amber-600 block text-[10px] uppercase font-bold">Special Request</span>
@@ -367,13 +456,18 @@ export default function MyReservations() {
                             )}
 
                             {/* Cancel Action */}
-                            {(selectedRes.status === 'Confirmed' || selectedRes.status === 'Pending') && (
+                            {(selectedRes.status === 'Confirmed' || selectedRes.status === 'Pending') && selectedRes.canCancel && (
                                 <button
                                     onClick={() => setConfirmCancel(selectedRes)}
                                     className="w-full py-2.5 bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs uppercase rounded-xl hover:bg-rose-100 transition cursor-pointer"
                                 >
                                     Cancel This Reservation
                                 </button>
+                            )}
+                            {(selectedRes.status === 'Confirmed' || selectedRes.status === 'Pending') && !selectedRes.canCancel && (
+                                <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-900">
+                                    You can only cancel a reservation at least 2 hours before the reservation time.
+                                </p>
                             )}
                         </div>
                     ) : (
@@ -465,6 +559,104 @@ export default function MyReservations() {
             )}
 
             {/* Confirm Cancel Modal */}
+            {showBookingForm && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                    <form onSubmit={handleCreateReservation} className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-2xl">
+                        <div>
+                            <h2 className="font-serif text-xl font-bold text-[#081126]">Make a reservation</h2>
+                            <p className="mt-1 text-xs text-slate-500">Your request will be sent to restaurant staff for confirmation.</p>
+                        </div>
+                        <label className="block text-xs font-semibold text-slate-700">
+                            Reservation date and time
+                            <input
+                                type="datetime-local"
+                                required
+                                min={earliestBookingTime}
+                                value={bookingDraft.reservationTime}
+                                onChange={(event) => setBookingDraft((draft) => ({ ...draft, reservationTime: event.target.value }))}
+                                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                            />
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-700">
+                            Number of guests
+                            <input
+                                type="number"
+                                required
+                                min={1}
+                                max={30}
+                                value={bookingDraft.numberOfGuests}
+                                onChange={(event) => setBookingDraft((draft) => ({ ...draft, numberOfGuests: event.target.value }))}
+                                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                            />
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-700">
+                            Table
+                            <select
+                                required
+                                value={bookingDraft.tableID}
+                                onChange={(event) => setBookingDraft((draft) => ({ ...draft, tableID: event.target.value }))}
+                                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                            >
+                                <option value="">Select a table</option>
+                                {tables
+                                    .filter(table => Number(table.capacity ?? table.Capacity) >= Number(bookingDraft.numberOfGuests))
+                                    .filter(table => !String(table.status ?? table.Status ?? '').toLowerCase().includes('occupied'))
+                                    .map(table => (
+                                        <option key={table.tableID ?? table.TableID} value={table.tableID ?? table.TableID}>
+                                            {table.areaName ?? table.AreaName} · {table.tableName ?? table.TableName} ({table.capacity ?? table.Capacity} seats)
+                                        </option>
+                                    ))}
+                            </select>
+                        </label>
+                        <div>
+                            <span className="block text-xs font-semibold text-slate-700">Pre-order dishes (optional)</span>
+                            <div className="mt-1 max-h-40 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
+                                {menuItems.map(item => {
+                                    const id = item.menuItemID ?? item.MenuItemID;
+                                    const name = item.itemName ?? item.ItemName;
+                                    const price = Number(item.price ?? item.Price ?? 0);
+                                    const quantity = Number(preorderQuantities[id] || 0);
+                                    return (
+                                        <div key={id} className="flex items-center justify-between gap-3 text-xs">
+                                            <span className="min-w-0 flex-1 text-slate-700">{name} · {price.toLocaleString()} VND</span>
+                                            <div className="flex items-center gap-2">
+                                                <button type="button" aria-label={`Remove one ${name}`} disabled={!quantity}
+                                                    onClick={() => setPreorderQuantities(prev => ({ ...prev, [id]: Math.max(0, Number(prev[id] || 0) - 1) }))}
+                                                    className="h-7 w-7 rounded bg-white font-bold disabled:opacity-40">−</button>
+                                                <span className="w-5 text-center font-semibold">{quantity}</span>
+                                                <button type="button" aria-label={`Add one ${name}`}
+                                                    onClick={() => setPreorderQuantities(prev => ({ ...prev, [id]: Math.min(1000, Number(prev[id] || 0) + 1) }))}
+                                                    className="h-7 w-7 rounded bg-white font-bold">+</button>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                                {menuItems.length === 0 && <p className="text-xs text-slate-500">The menu is currently unavailable.</p>}
+                            </div>
+                            <p className="mt-1 text-[10px] text-slate-500">
+                                Pre-ordered dishes are saved with the reservation and sent to the kitchen only after staff confirms it.
+                            </p>
+                        </div>
+                        <div className="flex justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setShowBookingForm(false)}
+                                className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-700"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={isBooking}
+                                className="rounded-xl bg-[#081126] px-4 py-2.5 text-xs font-bold text-[#DCC8A8] disabled:opacity-60"
+                            >
+                                {isBooking ? 'Submitting...' : 'Submit request'}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
+
             {confirmCancel && (
                 <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
                     <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-stone-200 text-center">
@@ -472,7 +664,7 @@ export default function MyReservations() {
                         <h3 className="font-serif font-bold text-lg text-[#081126] mb-2">Cancel Reservation?</h3>
                         <p className="text-xs text-slate-500 mb-6 leading-relaxed">
                             Are you sure you want to cancel reservation <strong>{confirmCancel.id}</strong> on <strong>{confirmCancel.date}</strong> at <strong>{confirmCancel.time}</strong>?
-                            This action cannot be undone.
+                            You can cancel until at least 2 hours before the reservation time. This action cannot be undone.
                         </p>
                         <div className="flex justify-center gap-3">
                             <button
@@ -483,9 +675,10 @@ export default function MyReservations() {
                             </button>
                             <button
                                 onClick={() => handleCancelReservation(confirmCancel)}
-                                className="px-5 py-2.5 bg-rose-600 text-white font-bold text-xs uppercase rounded-xl hover:bg-rose-700 shadow-md transition cursor-pointer"
+                                disabled={isCancelling}
+                                className="px-5 py-2.5 bg-rose-600 text-white font-bold text-xs uppercase rounded-xl hover:bg-rose-700 shadow-md transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                                Confirm Cancel
+                                {isCancelling ? 'Cancelling...' : 'Confirm Cancel'}
                             </button>
                         </div>
                     </div>

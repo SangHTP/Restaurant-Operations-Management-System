@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Search, Sparkles } from 'lucide-react';
 import HeroCarousel from '../../components/home/HeroCarousel';
-import { mockFoods } from '../../data/mockFoods';
+import { getMenuItems } from '../../api/menuApi';
 import Card from '../../components/common/Card';
 import Button from '../../components/common/Button';
 
@@ -82,8 +82,32 @@ const PROMO_CARDS = [
 
 export default function Home() {
     const navigate = useNavigate();
-    const [foods] = useState(mockFoods);
+    const [foods, setFoods] = useState([]);
     const [searchQuery, setSearchQuery] = useState('');
+
+    useEffect(() => {
+        let active = true;
+
+        getMenuItems()
+            .then((items) => {
+                if (!active) return;
+                setFoods(items
+                    .filter((item) => item.isActive !== false)
+                    .map((item) => ({
+                        id: item.menuItemID ?? item.MenuItemID,
+                        name: item.itemName ?? item.ItemName ?? '',
+                        price: Number(item.price ?? item.Price ?? 0),
+                        image: item.imageUrl ?? item.ImageUrl ?? '',
+                        badge: item.categoryName ?? item.CategoryName ?? '',
+                    }))
+                    .filter((item) => item.id != null));
+            })
+            .catch(() => {
+                if (active) setFoods([]);
+            });
+
+        return () => { active = false; };
+    }, []);
 
     const handleSearchSubmit = (e) => {
         e.preventDefault();

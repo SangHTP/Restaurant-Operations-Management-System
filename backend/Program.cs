@@ -1,6 +1,5 @@
 using backend.src.Services.Employee;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Data.SqlClient;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -39,23 +38,7 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// 6. TỰ ĐỘNG ĐỒNG BỘ MẬT KHẨU "123456" CHO TẤT CẢ TÀI KHOẢN (TRÁNH LỖI 401)
-try
-{
-    await using var conn = new SqlConnection(connectionString);
-    await conn.OpenAsync();
-    var realHash = EmployeeApiExtensions.HashPassword("123456");
-    await using var cmd = new SqlCommand(
-        "UPDATE dbo.Employees SET IsActive = 1; UPDATE dbo.Accounts SET PasswordHash = @Hash, IsActive = 1;", conn);
-    cmd.Parameters.AddWithValue("@Hash", realHash);
-    await cmd.ExecuteNonQueryAsync();
-}
-catch (Exception ex)
-{
-    Console.WriteLine(">>> [INIT DB WARNING]: " + ex.Message);
-}
-
-// 7. MIDDLEWARES
+// 6. MIDDLEWARES
 //if (app.Environment.IsDevelopment())
 //{
 //    app.UseSwagger();

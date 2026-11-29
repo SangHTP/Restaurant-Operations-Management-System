@@ -13,9 +13,11 @@ ASP.NET Core Web API for the employee directory and employee role management, ba
 Run these scripts against `RestaurantDB_Final` after creating the base schema:
 
 1. `database/EmployeeManagementMigration.sql` adds employee active-status and position columns and seeds the roles used by the API.
-2. `database/AccountManagementMigration.sql` adds username, password-hash, and active-status columns to Customers for Customer account management.
+2. `database/AccountManagementMigration.sql` adds legacy Customer credential columns; the authenticated self-booking flow uses `Accounts` and `Customers.AccountID` instead.
 3. `database/DepartmentManagementMigration.sql` seeds the sample `Front of House`, `Kitchen`, and `Cashier` departments.
 4. `database/ShiftManagementMigration.sql` adds shift capacity and registration settings, assignment publisher/status metadata, and registration notes. Run it before using Shift Management. Manager weekly assignments are saved as drafts and become visible to Staff/Kitchen only after publication. Voluntary registrations are stored separately in `WorkAvailabilities`; approving a registration does not create an assignment.
+5. `database/CustomerSelfBookingMigration.sql` enables central Customer accounts and allows customer-created reservations without an employee creator.
+6. `database/ReservationPreorderMigration.sql` creates the tables for reservation pre-orders. Run it before using pre-ordering.
 
 ## Configure and run
 
@@ -89,7 +91,27 @@ Bootstrap creates one Admin account and becomes unavailable after any Owner/Admi
 
 The employee roster page loads employee, role, and department data from this API. Employee create/update, role assignment, and deactivation are persisted to SQL Server. Shift availability and dining-area assignments are not yet persisted by this employee API.
 
-Sign-in for employee/management accounts uses a database-verified username or email and password. The API issues an HTTP-only session cookie and verifies the account's active status and role for protected account operations.
+Sign-in for employee/management and Customer accounts uses a database-verified username or email and password. Register Customers at `POST /api/auth/customer/register`; registration creates a central Account and Customer record transactionally. `POST /api/auth/login` supports employees, while the frontend falls back to `POST /api/auth/customer/login` for Customer credentials. The API issues an HTTP-only session cookie and verifies the account's active status and role for protected operations.
+
+## Reservation cancellation
+
+Customers can create a pending reservation with `POST /api/customer-reservations`, and list their own reservations with `GET /api/customer-reservations`. Both APIs identify the customer from the authenticated Customer session; they do not accept a customer email as an identity selector. Customer cancellations through `PATCH /api/customer-reservations/{id}/cancel` are accepted only while the reservation is pending/confirmed and at least two hours before its reservation time. The exact two-hour cutoff is allowed. Earlier cancellation attempts return HTTP 400 with `You can only cancel a reservation at least 2 hours before the reservation time.` The customer reservation list includes `canCancel` for UI guidance; the API rechecks the deadline when processing cancellation.
+
+Staff and Managers can use the authenticated `PATCH /api/customer-reservations/{id}/staff-cancel` endpoint to override the customer deadline. Cancelling keeps the reservation for history and releases its assigned table only when no other upcoming reservation or active order still needs it.
+
+The authenticated reservation-management endpoints are available to Staff, Managers, Owners, and Admins:
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/reservations` | List reservations for management |
+| `GET` | `/api/reservations/tables` | List active tables and capacities for assignment |
+| `POST` | `/api/reservations` | Create a pending reservation |
+| `PUT` | `/api/reservations/{id}` | Edit a pending or confirmed reservation |
+| `PATCH` | `/api/reservations/{id}/status` | Confirm a pending reservation or mark a confirmed reservation as seated |
+
+Staff-created reservations require a future reservation time, a customer name and phone, and a valid employee session. Table assignment is optional unless dishes are pre-ordered; when selected, the API validates table capacity and rejects an occupied table or another active reservation at the exact same time. Customer email can only be linked to an existing customer record because reservation records do not store unlinked email addresses.
+
+Customers and Staff/Managers can attach active menu items and quantities to a reservation. Pre-order lines and their price snapshots are saved separately from kitchen orders, so they do not deduct inventory or appear in the kitchen queue while the reservation is pending. When Staff/Management confirms the reservation, the API creates one linked order and its kitchen items in the same transaction. Reservations cannot be edited after a pre-order is sent to the kitchen, and cannot be cancelled until that order has been cancelled.
 
 The Account Management page also loads employee accounts and customer records from SQL Server. Managers only receive Staff/Kitchen accounts in their assigned department. Owner/Admin can manage non-elevated employee and customer records. These operations are enforced by the API, not only hidden in the UI:
 

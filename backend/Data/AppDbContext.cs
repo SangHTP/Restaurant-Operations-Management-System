@@ -34,6 +34,8 @@ public class AppDbContext : DbContext
     public DbSet<Bill> Bills => Set<Bill>();
     public DbSet<Payment> Payments => Set<Payment>();
     public DbSet<Reservation> Reservations => Set<Reservation>();
+    public DbSet<ReservationPreorder> ReservationPreorders => Set<ReservationPreorder>();
+    public DbSet<ReservationPreorderItem> ReservationPreorderItems => Set<ReservationPreorderItem>();
 
     // Feedback (UC-51 to UC-58)
     public DbSet<Feedback> Feedbacks => Set<Feedback>();
@@ -59,5 +61,11 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<ReservationFeedback>()
             .HasIndex(feedback => feedback.ReservationID)
             .IsUnique();
+
+        modelBuilder.Entity<ReservationPreorder>()
+            .HasMany(preorder => preorder.Items)
+            .WithOne(item => item.Preorder)
+            .HasForeignKey(item => item.ReservationID)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

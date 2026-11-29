@@ -25,7 +25,9 @@ async function request(path, options = {}) {
         } catch {
             // Keep the HTTP status message when the response is not JSON.
         }
-        throw new Error(message);
+        const error = new Error(message);
+        error.status = response.status;
+        throw error;
     }
 
     if (response.status === 204) return null;
@@ -33,9 +35,18 @@ async function request(path, options = {}) {
 }
 
 export const authApi = {
-    login: (username, password) => request('/auth/login', {
+    login: async (username, password) => {
+        const body = JSON.stringify({ username, password });
+        try {
+            return await request('/auth/login', { method: 'POST', body });
+        } catch (error) {
+            if (error.status !== 401) throw error;
+            return request('/auth/customer/login', { method: 'POST', body });
+        }
+    },
+    registerCustomer: (customer) => request('/auth/customer/register', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(customer),
     }),
     currentUser: () => request('/auth/me'),
     logout: () => request('/auth/logout', { method: 'POST' }),

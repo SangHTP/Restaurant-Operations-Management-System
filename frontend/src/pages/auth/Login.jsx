@@ -18,6 +18,10 @@ export default function Login() {
         setIsLoading(true);
         setErrorMessage('');
         try {
+            const user = await loginWithCredentials(formData.username, formData.password);
+            navigate(user.role === 'Customer'
+                ? '/my-reservations'
+                : ['Owner', 'Admin', 'Manager'].includes(user.role) ? '/dashboard/accounts' : '/dashboard/profile');
             const loggedInUser = await loginWithCredentials(formData.username, formData.password);
 
             // Lấy role an toàn từ user trả về, nếu không có thì đọc từ context hoặc form

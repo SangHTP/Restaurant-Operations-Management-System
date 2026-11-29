@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
 import IconGlyph from '../../components/common/IconGlyph';
+import { getOrders } from '../../api/orderApi';
+
+export default function OrderHistory() {
+    const [orders, setOrders] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5249/api';
 
@@ -9,6 +15,39 @@ export default function OrderHistory() {
     const [selectedOrder, setSelectedOrder] = useState(null);
     const [statusFilter, setStatusFilter] = useState('All');
     const [searchQuery, setSearchQuery] = useState('');
+
+    useEffect(() => {
+        let active = true;
+        getOrders()
+            .then((items) => {
+                if (!active) return;
+                setOrders(items.map((order) => ({
+                    id: `ORD-${order.orderID ?? order.OrderID}`,
+                    table: (order.tableIDs ?? order.TableIDs ?? []).length
+                        ? `Table ${[...(order.tableIDs ?? order.TableIDs)].join(', ')}`
+                        : 'No table',
+                    server: `Employee ${order.employeeID ?? order.EmployeeID ?? '-'}`,
+                    status: order.status ?? order.Status ?? 'Pending',
+                    items: (order.items ?? order.Items ?? []).map((item) => ({
+                        name: item.itemName ?? item.ItemName ?? '',
+                        qty: Number(item.quantity ?? item.Quantity ?? 0),
+                        price: Number(item.unitPrice ?? item.UnitPrice ?? 0),
+                    })),
+                    total: Number(order.total ?? order.Total ?? 0),
+                    createdAt: order.orderTime ?? order.OrderTime ?? '',
+                    completedAt: order.status === 'Completed' ? (order.orderTime ?? order.OrderTime ?? '') : null,
+                    paymentMethod: null,
+                })));
+                setLoading(false);
+            })
+            .catch((loadError) => {
+                if (active) {
+                    setError(loadError.message);
+                    setLoading(false);
+                }
+            });
+        return () => { active = false; };
+    }, []);
 
     // 1. TẢI DỮ LIỆU LỊCH SỬ ĐƠN HÀNG TỪ DATABASE
     const fetchOrderHistory = async () => {
