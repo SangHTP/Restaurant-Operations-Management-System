@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.Data.SqlClient;
 using System.Data;
+using System.Net.Mail;
 using System.Security.Claims;
 using System.Security.Cryptography;
 
@@ -204,6 +205,7 @@ namespace backend.src.Services.Employee
 
             MapEmployeeEndpoints(app, connectionString);
             ShiftManagementApi.Map(app, connectionString);
+            AccountManagementApi.Map(app, connectionString);
             return app;
         }
 
@@ -1198,7 +1200,7 @@ namespace backend.src.Services.Employee
                         OR EXISTS (SELECT 1 FROM dbo.Bills WHERE CreatedBy = @EmployeeID)
                         OR EXISTS (SELECT 1 FROM dbo.Reservations WHERE EmployeeID = @EmployeeID)
                         OR EXISTS (SELECT 1 FROM dbo.ActionLogs WHERE EmployeeID = @EmployeeID)
-                        OR EXISTS (SELECT 1 FROM dbo.Accounts WHERE EmployeeID = @EmployeeID)
+                        OR EXISTS (SELECT 1 FROM dbo.Employees WHERE EmployeeID = @EmployeeID AND AccountID IS NOT NULL)
                     THEN 1 ELSE 0 END;
                     """;
                 await using var historyCommand = new SqlCommand(hasHistorySql, connection, sqlTransaction);
