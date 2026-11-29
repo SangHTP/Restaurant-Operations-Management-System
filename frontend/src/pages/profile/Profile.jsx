@@ -1,18 +1,58 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import IconGlyph from '../../components/common/IconGlyph';
 import { useAuth, MOCK_ACCOUNTS_DB } from '../../context/AuthContext';
+import { authApi } from '../../api/authApi';
 
 export default function Profile() {
     const { currentUser, updateProfile, login } = useAuth();
 
     // Default user fallback
-    const user = currentUser || MOCK_ACCOUNTS_DB[0];
+    const user = currentUser || {
+        name: 'A Khoa',
+        fullName: 'A Khoa',
+        email: 'phamkhoaap@gmail.com',
+        phone: '0912345678',
+        role: 'Customer',
+        roleName: 'Customer',
+        status: 'Active',
+        joinDate: '2026-11-25',
+        avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80',
+        gender: 'Male',
+        dob: '2000-01-01',
+        address: 'Ho Chi Minh City, Vietnam'
+    };
 
     const [activeTab, setActiveTab] = useState('view'); // 'view', 'edit', 'password'
 
     // Form Edit state
-    const [editForm, setEditForm] = useState(user);
+    const [editForm, setEditForm] = useState({
+        name: user.fullName || user.name || '',
+        phone: user.phone || '',
+        email: user.email || '',
+        gender: user.gender || 'Male',
+        dob: user.dob || '',
+        address: user.address || '',
+        avatar: user.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80'
+    });
+
     const [toastMessage, setToastMessage] = useState('');
+    const [errorMessage, setErrorMessage] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+
+    // Sync user data to edit form when user changes
+    useEffect(() => {
+        if (currentUser) {
+            setEditForm({
+                name: currentUser.fullName || currentUser.name || '',
+                phone: currentUser.phone || '',
+                email: currentUser.email || '',
+                gender: currentUser.gender || 'Male',
+                dob: currentUser.dob || '',
+                address: currentUser.address || '',
+                avatar: currentUser.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80'
+            });
+        }
+    }, [currentUser]);
 
     // Form Change Password state
     const [passForm, setPassForm] = useState({
@@ -46,27 +86,90 @@ export default function Profile() {
     };
 
     // Save Profile Changes
-    const handleSaveProfile = (e) => {
+    const handleSaveProfile = async (e) => {
         e.preventDefault();
-        updateProfile(editForm);
-        setToastMessage('Profile updated successfully!');
-        setTimeout(() => setToastMessage(''), 3000);
-        setActiveTab('view');
-    };
+        setErrorMessage('');
+        setIsLoading(true);
 
-    // Change Password
-    const handleChangePassword = (e) => {
-        e.preventDefault();
-        if (passForm.newPassword !== passForm.confirmPassword) {
-            setToastMessage('New password and confirm password do not match!');
-            setTimeout(() => setToastMessage(''), 3500);
+        const phoneRegex = /^(0[3|5|7|8|9])[0-9]{8}$/;
+        if (!phoneRegex.test(editForm.phone.trim())) {
+            setErrorMessage('Invalid phone number format! Must be a 10-digit phone number starting with 0 (e.g. 0901234567).');
+            setIsLoading(false);
             return;
         }
-        setToastMessage('Password changed successfully!');
-        setPassForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-        setTimeout(() => setToastMessage(''), 3000);
-        setActiveTab('view');
+
+        try {
+            const res = await authApi.updateProfile({
+                fullName: editForm.name.trim(),
+                phone: editForm.phone.trim(),
+                email: editForm.email.trim()
+            });
+
+            updateProfile({
+                ...user,
+                name: editForm.name,
+                fullName: editForm.name,
+                phone: editForm.phone,
+                email: editForm.email,
+                avatar: editForm.avatar,
+                gender: editForm.gender,
+                dob: editForm.dob,
+                address: editForm.address
+            });
+
+            setToastMessage(res.message || 'Profile updated successfully!');
+            setTimeout(() => setToastMessage(''), 3000);
+            setActiveTab('view');
+        } catch (err) {
+            setErrorMessage(err.message || 'Failed to update profile. Please try again.');
+        } finally {
+            setIsLoading(false);
+        }
     };
+
+    // Change Password Handler
+    const handleChangePassword = async (e) => {
+        e.preventDefault();
+        setErrorMessage('');
+
+        if (passForm.newPassword.length < 6) {
+            setErrorMessage('New password must be at least 6 characters long!');
+            return;
+        }
+
+        if (passForm.newPassword !== passForm.confirmPassword) {
+            setErrorMessage('New password and confirm password do not match!');
+            return;
+        }
+
+        if (passForm.newPassword === passForm.currentPassword) {
+            setErrorMessage('New password cannot be the same as your current password!');
+            return;
+        }
+
+        setIsLoading(true);
+        try {
+            const res = await authApi.changePassword(
+                passForm.currentPassword,
+                passForm.newPassword,
+                passForm.confirmPassword
+            );
+
+            setToastMessage(res.message || 'Password changed successfully!');
+            setPassForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+            setTimeout(() => setToastMessage(''), 3000);
+            setActiveTab('view');
+        } catch (err) {
+            setErrorMessage(err.message || 'Failed to change password. Please check your current password.');
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const displayName = currentUser?.fullName || currentUser?.name || user.name;
+    const displayRole = currentUser?.roleName || currentUser?.role || user.role;
+    const displayEmail = currentUser?.email || user.email;
+    const displayPhone = currentUser?.phone || user.phone;
 
     return (
         <div className="max-w-5xl mx-auto px-4 py-8 font-sans">
@@ -93,7 +196,7 @@ export default function Profile() {
                 <div className="flex items-center gap-2">
                     <span className="text-xs text-slate-400 font-semibold">Demo Role Switch:</span>
                     <select
-                        value={user.role}
+                        value={displayRole}
                         onChange={(e) => handleRoleSwitch(e.target.value)}
                         className="bg-[#101936] text-[#DCC8A8] text-xs font-bold border border-[#DCC8A8]/40 rounded-xl px-3 py-2 focus:outline-none cursor-pointer"
                     >
@@ -117,20 +220,20 @@ export default function Profile() {
                         {/* Avatar */}
                         <div className="relative group mb-4">
                             <img
-                                src={user.avatar}
-                                alt={user.name}
+                                src={currentUser?.avatar || editForm.avatar || user.avatar}
+                                alt={displayName}
                                 className="w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover border-4 border-[#DCC8A8] shadow-2xl transition-transform duration-300 group-hover:scale-105"
                             />
                             <span className="absolute bottom-1 right-1 w-4 h-4 bg-emerald-500 border-2 border-[#081126] rounded-full" title="Status: Active"></span>
                         </div>
 
                         {/* Name & Role */}
-                        <h2 className="font-serif text-xl font-bold text-[#F5F2EA]">{user.name}</h2>
+                        <h2 className="font-serif text-xl font-bold text-[#F5F2EA]">{displayName}</h2>
                         <span className="mt-1 text-[11px] font-extrabold uppercase tracking-widest px-3 py-1 rounded-full bg-[#DCC8A8] text-[#081126] shadow-sm">
-                            {user.role}
+                            {displayRole}
                         </span>
 
-                        <p className="text-xs text-[#8995AD] mt-3 font-mono">ID: {user.id}</p>
+                        <p className="text-xs text-[#8995AD] mt-3 font-mono">ID: EMP-{currentUser?.id || user.id || 'CUST'}</p>
 
                         <div className="w-full h-[1px] bg-gradient-to-r from-transparent via-[#DCC8A8]/30 to-transparent my-6"></div>
 
@@ -138,15 +241,15 @@ export default function Profile() {
                         <div className="w-full space-y-3 text-xs text-left">
                             <div className="flex justify-between text-slate-300">
                                 <span className="text-slate-400">Account Status:</span>
-                                <span className="font-bold text-emerald-400">● {user.status}</span>
+                                <span className="font-bold text-emerald-400">● Active</span>
                             </div>
                             <div className="flex justify-between text-slate-300">
                                 <span className="text-slate-400">Member Since:</span>
-                                <span className="font-semibold text-slate-200">{user.joinDate}</span>
+                                <span className="font-semibold text-slate-200">2026-11-25</span>
                             </div>
                             <div className="flex justify-between text-slate-300">
                                 <span className="text-slate-400">Email:</span>
-                                <span className="font-mono text-[11px] text-[#DCC8A8] truncate max-w-[150px]">{user.email}</span>
+                                <span className="font-mono text-[11px] text-[#DCC8A8] truncate max-w-[150px]">{displayEmail}</span>
                             </div>
                         </div>
                     </div>
@@ -154,7 +257,10 @@ export default function Profile() {
                     {/* Navigation Tabs */}
                     <div className="w-full mt-8 space-y-2 relative z-10">
                         <button
-                            onClick={() => setActiveTab('view')}
+                            onClick={() => {
+                                setErrorMessage('');
+                                setActiveTab('view');
+                            }}
                             className={`w-full py-3 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
                                 activeTab === 'view'
                                     ? 'bg-[#DCC8A8] text-[#081126] shadow-lg'
@@ -165,7 +271,16 @@ export default function Profile() {
                         </button>
                         <button
                             onClick={() => {
-                                setEditForm({ ...user });
+                                setErrorMessage('');
+                                setEditForm({
+                                    name: displayName,
+                                    phone: displayPhone,
+                                    email: displayEmail,
+                                    gender: currentUser?.gender || 'Male',
+                                    dob: currentUser?.dob || '2000-01-01',
+                                    address: currentUser?.address || 'Ho Chi Minh City, Vietnam',
+                                    avatar: currentUser?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80'
+                                });
                                 setActiveTab('edit');
                             }}
                             className={`w-full py-3 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
@@ -177,7 +292,10 @@ export default function Profile() {
                             Update Profile
                         </button>
                         <button
-                            onClick={() => setActiveTab('password')}
+                            onClick={() => {
+                                setErrorMessage('');
+                                setActiveTab('password');
+                            }}
                             className={`w-full py-3 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
                                 activeTab === 'password'
                                     ? 'bg-[#DCC8A8] text-[#081126] shadow-lg'
@@ -192,6 +310,14 @@ export default function Profile() {
                 {/* RIGHT PANEL: TAB CONTENT */}
                 <div className="lg:col-span-8 p-8 flex flex-col justify-center">
 
+                    {/* ERROR ALERT */}
+                    {errorMessage && (
+                        <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs font-semibold flex items-center gap-2.5 animate-fadeIn">
+                            <IconGlyph glyph="⚠️" size={18} />
+                            <span>{errorMessage}</span>
+                        </div>
+                    )}
+
                     {/* TAB 1: VIEW PROFILE DETAILS */}
                     {activeTab === 'view' && (
                         <div>
@@ -204,10 +330,19 @@ export default function Profile() {
                                 </div>
                                 <button
                                     onClick={() => {
-                                        setEditForm({ ...user });
+                                        setErrorMessage('');
+                                        setEditForm({
+                                            name: displayName,
+                                            phone: displayPhone,
+                                            email: displayEmail,
+                                            gender: currentUser?.gender || 'Male',
+                                            dob: currentUser?.dob || '2000-01-01',
+                                            address: currentUser?.address || 'Ho Chi Minh City, Vietnam',
+                                            avatar: currentUser?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80'
+                                        });
                                         setActiveTab('edit');
                                     }}
-                                    className="px-4 py-2 bg-[#081126] text-[#DCC8A8] text-xs font-bold uppercase rounded-xl hover:bg-slate-800 transition cursor-pointer"
+                                    className="px-4 py-2 bg-[#081126] text-[#DCC8A8] text-xs font-bold uppercase rounded-xl hover:bg-slate-800 transition cursor-pointer flex items-center gap-2"
                                 >
                                     <IconGlyph glyph="✏" size={14} /> Edit Profile
                                 </button>
@@ -216,27 +351,27 @@ export default function Profile() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-sm">
                                 <div className="bg-slate-50 p-4 rounded-2xl border border-stone-200/80">
                                     <span className="text-xs text-slate-400 font-bold uppercase block mb-1">Full Name</span>
-                                    <span className="font-serif font-bold text-slate-800 text-base">{user.name}</span>
+                                    <span className="font-serif font-bold text-slate-800 text-base">{displayName}</span>
                                 </div>
 
                                 <div className="bg-slate-50 p-4 rounded-2xl border border-stone-200/80">
                                     <span className="text-xs text-slate-400 font-bold uppercase block mb-1">Email Address</span>
-                                    <span className="font-mono text-slate-800">{user.email}</span>
+                                    <span className="font-mono text-slate-800">{displayEmail}</span>
                                 </div>
 
                                 <div className="bg-slate-50 p-4 rounded-2xl border border-stone-200/80">
                                     <span className="text-xs text-slate-400 font-bold uppercase block mb-1">Phone Number</span>
-                                    <span className="font-mono text-slate-800">{user.phone}</span>
+                                    <span className="font-mono text-slate-800">{displayPhone}</span>
                                 </div>
 
                                 <div className="bg-slate-50 p-4 rounded-2xl border border-stone-200/80">
                                     <span className="text-xs text-slate-400 font-bold uppercase block mb-1">Gender / DOB</span>
-                                    <span className="font-semibold text-slate-800">{user.gender} · {user.dob}</span>
+                                    <span className="font-semibold text-slate-800">{currentUser?.gender || 'Male'} · {currentUser?.dob || '2000-01-01'}</span>
                                 </div>
 
                                 <div className="sm:col-span-2 bg-slate-50 p-4 rounded-2xl border border-stone-200/80">
                                     <span className="text-xs text-slate-400 font-bold uppercase block mb-1">Contact Address</span>
-                                    <span className="font-medium text-slate-800">{user.address}</span>
+                                    <span className="font-medium text-slate-800">{currentUser?.address || 'Ho Chi Minh City, Vietnam'}</span>
                                 </div>
                             </div>
                         </div>
@@ -255,7 +390,7 @@ export default function Profile() {
                             <form onSubmit={handleSaveProfile} className="space-y-4">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Full Name</label>
+                                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Full Name *</label>
                                         <input
                                             type="text"
                                             required
@@ -266,12 +401,16 @@ export default function Profile() {
                                     </div>
 
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Phone Number</label>
+                                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Phone Number *</label>
                                         <input
-                                            type="text"
+                                            type="tel"
                                             required
+                                            maxLength={11}
                                             value={editForm.phone}
-                                            onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                                            onChange={(e) => {
+                                                const digitsOnly = e.target.value.replace(/[^0-9]/g, '');
+                                                setEditForm({ ...editForm, phone: digitsOnly });
+                                            }}
                                             className="w-full bg-white border border-stone-300 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-[#DCC8A8] focus:outline-none"
                                         />
                                     </div>
@@ -340,16 +479,20 @@ export default function Profile() {
                                 <div className="flex justify-end gap-3 pt-4">
                                     <button
                                         type="button"
-                                        onClick={() => setActiveTab('view')}
+                                        onClick={() => {
+                                            setErrorMessage('');
+                                            setActiveTab('view');
+                                        }}
                                         className="px-5 py-2.5 bg-slate-200 text-slate-700 text-xs font-bold uppercase rounded-xl hover:bg-slate-300 cursor-pointer"
                                     >
                                         Cancel
                                     </button>
                                     <button
                                         type="submit"
-                                        className="px-6 py-2.5 bg-[#081126] text-[#DCC8A8] text-xs font-bold uppercase rounded-xl hover:bg-slate-800 cursor-pointer shadow-md"
+                                        disabled={isLoading}
+                                        className="px-6 py-2.5 bg-[#081126] text-[#DCC8A8] text-xs font-bold uppercase rounded-xl hover:bg-slate-800 cursor-pointer shadow-md disabled:opacity-50"
                                     >
-                                        Save Changes
+                                        {isLoading ? 'Saving...' : 'Save Changes'}
                                     </button>
                                 </div>
                             </form>
@@ -366,9 +509,9 @@ export default function Profile() {
                                 <p className="text-xs text-slate-500">Update your account password for enhanced security</p>
                             </div>
 
-                            <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">
+                            <form onSubmit={handleChangePassword} className="space-y-4 max-w-md font-sans">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Current Password</label>
+                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Current Password *</label>
                                     <input
                                         type={showPass ? 'text' : 'password'}
                                         required
@@ -380,10 +523,11 @@ export default function Profile() {
                                 </div>
 
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">New Password</label>
+                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">New Password *</label>
                                     <input
                                         type={showPass ? 'text' : 'password'}
                                         required
+                                        minLength={6}
                                         placeholder="••••••••"
                                         value={passForm.newPassword}
                                         onChange={(e) => setPassForm({ ...passForm, newPassword: e.target.value })}
@@ -392,10 +536,11 @@ export default function Profile() {
                                 </div>
 
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Confirm New Password</label>
+                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Confirm New Password *</label>
                                     <input
                                         type={showPass ? 'text' : 'password'}
                                         required
+                                        minLength={6}
                                         placeholder="••••••••"
                                         value={passForm.confirmPassword}
                                         onChange={(e) => setPassForm({ ...passForm, confirmPassword: e.target.value })}
@@ -416,9 +561,10 @@ export default function Profile() {
                                 <div className="pt-4">
                                     <button
                                         type="submit"
-                                        className="w-full py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md hover:scale-[1.02] cursor-pointer transition"
+                                        disabled={isLoading}
+                                        className="w-full py-3 bg-gradient-to-r from-[#DCC8A8] via-[#ebd9bd] to-[#DCC8A8] text-[#081126] font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md hover:scale-[1.02] cursor-pointer transition disabled:opacity-50"
                                     >
-                                        Update Password
+                                        {isLoading ? 'Updating Password...' : 'Update Password'}
                                     </button>
                                 </div>
                             </form>

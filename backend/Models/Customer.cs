@@ -11,10 +11,14 @@ public class Customer
 
     public int? AccountID { get; set; }
 
+    [ForeignKey("AccountID")]
+    public Account? Account { get; set; }
+
     [Required]
     [StringLength(100)]
     public string FullName { get; set; } = string.Empty;
 
+    [Required]
     [StringLength(15)]
     public string Phone { get; set; } = string.Empty;
 

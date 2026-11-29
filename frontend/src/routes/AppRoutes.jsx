@@ -1,4 +1,8 @@
-import { Routes as RouterRoutes, Route as RouterRoute } from 'react-router-dom';
+import { Routes as RouterRoutes, Route as RouterRoute, Navigate } from 'react-router-dom';
+
+// Protected Route Guard & Auth
+import ProtectedRoute from '../components/common/Route';
+import { useAuth } from '../context/AuthContext';
 
 // Layouts
 import CustomerLayout from '../layouts/CustomerLayout';
@@ -34,54 +38,117 @@ import BannerManagement from '../pages/manager/BannerManagement';
 import NewsManagement from '../pages/manager/NewsManagement';
 import DailyInventoryManagement from '../pages/manager/DailyInventoryManagement';
 
+// Điều hướng trang mặc định khi vào /dashboard theo đúng 4 role nội bộ
+function DashboardIndexRedirect() {
+    const { currentUser } = useAuth();
+    const role = (currentUser?.role || currentUser?.roleName || '').trim().toLowerCase();
+
+    if (role === 'admin' || role === 'manager') {
+        return <Navigate to="/dashboard/analytics" replace />;
+    }
+    if (role === 'kitchen') {
+        return <Navigate to="/dashboard/kitchen" replace />;
+    }
+    if (role === 'staff') {
+        return <Navigate to="/dashboard/tables" replace />;
+    }
+    return <Navigate to="/dashboard/profile" replace />;
+}
+
 export default function AppRoutes() {
+    // 5 Role chính: Admin, Manager, Staff, Customer, Kitchen
+    const ROLES_ADMIN_MANAGER = ['Admin', 'Manager'];
+    const ROLES_STAFF = ['Admin', 'Manager', 'Staff'];
+    const ROLES_KITCHEN = ['Admin', 'Manager', 'Kitchen'];
+    const ROLES_ALL_STAFF = ['Admin', 'Manager', 'Staff', 'Kitchen'];
+    const ROLES_CUSTOMER = ['Customer', 'Admin', 'Manager'];
+
     return (
         <RouterRoutes>
-            {/* Portal Khách vãng lai & Khách hàng */}
+            {/* ============================================================
+                1. PORTAL DÀNH CHO KHÁCH (Public Portal)
+            ============================================================ */}
             <RouterRoute path="/" element={<CustomerLayout />}>
                 <RouterRoute index element={<Home />} />
                 <RouterRoute path="menu" element={<Menu />} />
                 <RouterRoute path="news" element={<News />} />
                 <RouterRoute path="restaurant-info" element={<News />} />
                 <RouterRoute path="restaurant-layout" element={<RestaurantLayout />} />
-                <RouterRoute path="customer-home" element={<CustomerHome />} />
-                <RouterRoute path="profile" element={<Profile />} />
-                <RouterRoute path="my-reservations" element={<MyReservations />} />
+
+                {/* Các trang dành riêng cho Khách hàng đã đăng nhập */}
+                <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_CUSTOMER} />}>
+                    <RouterRoute path="customer-home" element={<CustomerHome />} />
+                    <RouterRoute path="profile" element={<Profile />} />
+                    <RouterRoute path="my-reservations" element={<MyReservations />} />
+                    <RouterRoute path="feedback" element={<FeedbackManagement />} />
+                </RouterRoute>
                 <RouterRoute path="reservations" element={<ReservationManagement />} />
-                <RouterRoute path="feedback" element={<FeedbackManagement />} />
             </RouterRoute>
 
-            {/* Auth */}
+            {/* ============================================================
+                2. XÁC THỰC (Public Auth)
+            ============================================================ */}
             <RouterRoute path="/login" element={<Login />} />
             <RouterRoute path="/register" element={<Register />} />
             <RouterRoute path="/forgot-password" element={<ForgotPassword />} />
 
-            {/* Standalone Stations */}
-            <RouterRoute path="/staff" element={<OrderManagement />} />
-            <RouterRoute path="/kitchen" element={<KitchenDisplay />} />
-
-            {/* Phân hệ Quản trị & Vận hành (Staff, Kitchen, Manager, Owner) */}
-            <RouterRoute path="/dashboard" element={<DashboardLayout />}>
-                <RouterRoute index element={<AnalyticsDashboard />} />
-                <RouterRoute path="profile" element={<Profile />} />
-                <RouterRoute path="daily-inventory" element={<DailyInventoryManagement />} />
-                <RouterRoute path="accounts" element={<AccountManagement />} />
-                <RouterRoute path="tables" element={<TableLayout />} />
-                <RouterRoute path="menu" element={<Menu />} />
-                <RouterRoute path="reservations" element={<ReservationManagement />} />
-                <RouterRoute path="orders" element={<OrderManagement />} />
-                <RouterRoute path="order-history" element={<OrderHistory />} />
-                <RouterRoute path="serving" element={<CompleteServing />} />
-                <RouterRoute path="kitchen" element={<KitchenDisplay />} />
-                <RouterRoute path="billing" element={<BillingPayment />} />
-                <RouterRoute path="promotions" element={<PromotionManagement />} />
-                <RouterRoute path="employees" element={<EmployeeScheduleManagement />} />
-                <RouterRoute path="shifts" element={<ShiftManagement />} />
-                <RouterRoute path="analytics" element={<AnalyticsDashboard />} />
-                <RouterRoute path="feedback" element={<FeedbackManagement />} />
-                <RouterRoute path="banners" element={<BannerManagement />} />
-                <RouterRoute path="news" element={<NewsManagement />} />
+            {/* ============================================================
+                3. STANDALONE STATIONS (Trang trạm làm việc độc lập)
+            ============================================================ */}
+            <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_STAFF} />}>
+                <RouterRoute path="/staff" element={<OrderManagement />} />
             </RouterRoute>
+
+            <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_KITCHEN} />}>
+                <RouterRoute path="/kitchen" element={<KitchenDisplay />} />
+            </RouterRoute>
+
+            {/* ============================================================
+                4. PHÂN HỆ QUẢN TRỊ & VẬN HÀNH NỘI BỘ (/dashboard/...)
+            ============================================================ */}
+            <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_ALL_STAFF} />}>
+                <RouterRoute path="/dashboard" element={<DashboardLayout />}>
+                    {/* Tự chuyển hướng về màn hình chính theo role */}
+                    <RouterRoute index element={<DashboardIndexRedirect />} />
+
+                    {/* Dùng chung cho cả 4 role nội bộ: Admin, Manager, Staff, Kitchen */}
+                    <RouterRoute path="profile" element={<Profile />} />
+                    <RouterRoute path="menu" element={<Menu />} />
+
+                    {/* NHÓM 1: ADMIN & MANAGER */}
+                    <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_ADMIN_MANAGER} />}>
+                        <RouterRoute path="analytics" element={<AnalyticsDashboard />} />
+                        <RouterRoute path="accounts" element={<AccountManagement />} />
+                        <RouterRoute path="employees" element={<EmployeeScheduleManagement />} />
+                        <RouterRoute path="shifts" element={<ShiftManagement />} />
+                        <RouterRoute path="promotions" element={<PromotionManagement />} />
+                        <RouterRoute path="banners" element={<BannerManagement />} />
+                        <RouterRoute path="news" element={<NewsManagement />} />
+                        <RouterRoute path="feedback" element={<FeedbackManagement />} />
+                    </RouterRoute>
+
+                    {/* NHÓM 2: STAFF (Phục vụ, Đặt bàn, Thu ngân) */}
+                    <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_STAFF} />}>
+                        <RouterRoute path="reservations" element={<ReservationManagement />} />
+                        <RouterRoute path="tables" element={<TableLayout />} />
+                        <RouterRoute path="orders" element={<OrderManagement />} />
+                        <RouterRoute path="order-history" element={<OrderHistory />} />
+                        <RouterRoute path="serving" element={<CompleteServing />} />
+                        <RouterRoute path="billing" element={<BillingPayment />} />
+                    </RouterRoute>
+
+                    {/* NHÓM 3: KITCHEN (Bếp & Số lượng món hằng ngày) */}
+                    <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_KITCHEN} />}>
+                        <RouterRoute path="kitchen" element={<KitchenDisplay />} />
+                        <RouterRoute path="daily-inventory" element={<DailyInventoryManagement />} />
+                    </RouterRoute>
+                </RouterRoute>
+            </RouterRoute>
+
+            {/* ============================================================
+                5. LINK KHÔNG TỒN TẠI -> Tự chuyển hướng về Trang chủ
+            ============================================================ */}
+            <RouterRoute path="*" element={<Navigate to="/" replace />} />
         </RouterRoutes>
     );
 }

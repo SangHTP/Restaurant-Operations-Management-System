@@ -1,7 +1,8 @@
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useEffect } from 'react';
+import { useEffect } from 'react';
+import { Outlet, Link, NavLink , useLocation, useNavigate } from 'react-router-dom';
 import {
-    BadgePercent,
     BarChart3,
     CalendarDays,
     ChefHat,
@@ -19,6 +20,53 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useConfirm } from '../context/ConfirmContext';
 
+// 4 role nội bộ trong Dashboard (Customer dùng CustomerLayout)
+const ROLES_ADMIN_MANAGER = ['Admin', 'Manager'];
+const ROLES_STAFF = ['Admin', 'Manager', 'Staff'];
+const ROLES_KITCHEN = ['Admin', 'Manager', 'Kitchen'];
+const ROLES_ALL_STAFF = ['Admin', 'Manager', 'Staff', 'Kitchen'];
+
+const MENU_SECTIONS = [
+    {
+        groupTitle: 'Executive & Reports',
+        items: [
+            { path: '/dashboard/analytics', label: 'Business Dashboard', icon: BarChart3, roles: ROLES_ADMIN_MANAGER },
+        ],
+    },
+    {
+        groupTitle: 'Operations & Dining',
+        items: [
+            { path: '/dashboard/reservations', label: 'Reservations', icon: CalendarDays, roles: ROLES_STAFF },
+            { path: '/dashboard/tables', label: 'Table Layout', icon: LayoutGrid, roles: ROLES_STAFF },
+            { path: '/dashboard/orders', label: 'Orders & Dispatch', icon: Utensils, roles: ROLES_STAFF },
+            { path: '/dashboard/order-history', label: 'Order History', icon: Newspaper, roles: ROLES_STAFF },
+            { path: '/dashboard/serving', label: 'Complete Serving', icon: Utensils, roles: ROLES_STAFF },
+            { path: '/dashboard/kitchen', label: 'Kitchen Display (KDS)', icon: ChefHat, roles: ROLES_KITCHEN },
+            { path: '/dashboard/billing', label: 'Billing & Cashier', icon: CreditCard, roles: ROLES_STAFF },
+        ],
+    },
+    {
+        groupTitle: 'Inventory & Marketing',
+        items: [
+            { path: '/dashboard/menu', label: 'Menu & Stock', icon: Menu, roles: ROLES_ALL_STAFF },
+            { path: '/dashboard/promotions', label: 'Vouchers', icon: CreditCard, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/banners', label: 'Manage Banners', icon: Image, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/news', label: 'Manage News', icon: Newspaper, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/daily-inventory', label: 'Daily Food Quantity', icon: Utensils, roles: ROLES_KITCHEN },
+        ],
+    },
+    {
+        groupTitle: 'Workforce & Accounts',
+        items: [
+            { path: '/dashboard/employees', label: 'Staff & Schedules', icon: BriefcaseBusiness, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/shifts', label: 'Shift Management', icon: CalendarDays, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/accounts', label: 'Account Management', icon: Users, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/feedback', label: 'Customer Reviews', icon: MessageSquare, roles: ROLES_ADMIN_MANAGER },
+            { path: '/dashboard/profile', label: 'My Profile', icon: UserRound, roles: ROLES_ALL_STAFF },
+        ],
+    },
+];
+
 export default function DashboardLayout() {
     const location = useLocation();
     const navigate = useNavigate();
@@ -32,6 +80,19 @@ export default function DashboardLayout() {
     if (!authReady || !currentUser) {
         return <div className="min-h-screen flex items-center justify-center text-slate-600">Checking your session...</div>;
     }
+    const { currentUser, logout } = useAuth();
+    const userRole = (currentUser?.role || currentUser?.roleName || '').trim().toLowerCase();
+    const navigate = useNavigate();
+    const confirm = useConfirm();
+
+    // Guard: Automatically redirect Customers away from Staff Dashboard to Landing Page ('/')
+    useEffect(() => {
+        const userRole = currentUser?.roleName || currentUser?.role;
+        const isCustomer = userRole === 'Customer' || currentUser?.accountType === 'Customer';
+        if (isCustomer) {
+            navigate('/', { replace: true });
+        }
+    }, [currentUser, navigate]);
 
     const handleLogout = async () => {
         const shouldLogout = await confirm({
@@ -46,86 +107,43 @@ export default function DashboardLayout() {
         navigate('/login');
     };
 
-    const navLinks = [
-        {
-            group: 'Executive & Reports',
-            items: [
-                { path: '/dashboard/analytics', label: 'Business Dashboard', icon: BarChart3 },
-            ]
-        },
-        {
-            group: 'Operations & Dining',
-            items: [
-                { path: '/dashboard/reservations', label: 'Reservations', icon: CalendarDays },
-                { path: '/dashboard/tables', label: 'Table Layout', icon: LayoutGrid },
-                { path: '/dashboard/orders', label: 'Orders & Dispatch', icon: Utensils },
-                { path: '/dashboard/order-history', label: 'Order History', icon: Newspaper },
-                { path: '/dashboard/serving', label: 'Complete Serving', icon: Utensils },
-                { path: '/dashboard/kitchen', label: 'Kitchen Display (KDS)', icon: ChefHat },
-                { path: '/dashboard/billing', label: 'Billing & Cashier', icon: CreditCard },
-            ]
-        },
-        {
-            group: 'Inventory & Marketing',
-            items: [
-                { path: '/dashboard/menu', label: '📖 Menu & Stock', icon: '📖' },
-                { path: '/dashboard/promotions', label: '🎟️ Promotions & Vouchers', icon: '🎟️' },
-                { path: '/dashboard/banners', label: 'Manage Banners', icon: Image },
-                { path: '/dashboard/news', label: 'Manage News', icon: Newspaper },
-                { path: '/dashboard/daily-inventory', label: '🌞 Daily Food Quantity', icon: '🌞' },
-            ]
-        },
-        {
-            group: 'Workforce & Accounts',
-            items: [
-                { path: '/dashboard/employees', label: 'Staff & Schedules', icon: BriefcaseBusiness },
-                { path: '/dashboard/shifts', label: 'Shift Management', icon: CalendarDays },
-                { path: '/dashboard/accounts', label: 'Account Management', icon: Users },
-                { path: '/dashboard/feedback', label: 'Customer Reviews', icon: MessageSquare },
-                { path: '/dashboard/profile', label: 'My Profile', icon: UserRound },
-            ]
-        }
-    ];
+    const hasAccess = (allowedRoles) => {
+        if (!allowedRoles) return true;
+        return allowedRoles.some((r) => r.toLowerCase() === userRole);
+    };
 
     return (
-        <div className="h-screen flex flex-col bg-slate-100 overflow-hidden font-sans">
-            {/* HEADER MANAGEMENT */}
-            <header className="bg-[#081126] text-white h-16 px-6 flex items-center justify-between border-b border-[#DCC8A8]/20 shadow-md">
-                <div className="flex items-center space-x-3">
-                    <Link to="/" className="font-serif font-bold text-lg text-[#DCC8A8] tracking-wider">
+        <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
+            {/* MANAGEMENT DASHBOARD HEADER */}
+            <header className="bg-[#081126] text-[#F5F2EA] px-6 py-4 flex items-center justify-between border-b border-[#DCC8A8]/20 shadow-md">
+                <div className="flex items-center gap-3">
+                    <Link to="/" className="font-serif italic text-xl font-bold text-[#F5F2EA] hover:text-[#DCC8A8] transition">
                         Lumière RMS Dashboard
                     </Link>
-                    <span className="text-xs bg-[#DCC8A8]/20 border border-[#DCC8A8]/40 text-[#DCC8A8] px-2.5 py-0.5 rounded-full font-bold">
+                    <span className="text-[10px] font-extrabold bg-[#DCC8A8]/20 text-[#DCC8A8] border border-[#DCC8A8]/40 px-2.5 py-0.5 rounded-full uppercase tracking-wider">
                         Manager & Staff Portal
                     </span>
                 </div>
 
-                <div className="flex items-center space-x-4">
-                    {/* User Info */}
+                <div className="flex items-center gap-4">
+                    {/* Logged in User Badge */}
                     {currentUser && (
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-xl border border-white/15">
                             <img
-                                src={currentUser.avatar}
-                                alt={currentUser.name}
-                                className="w-8 h-8 rounded-full object-cover border border-[#DCC8A8]"
+                                src={currentUser.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&q=80'}
+                                alt={currentUser.fullName || currentUser.username}
+                                className="w-6 h-6 rounded-full object-cover border border-[#DCC8A8]"
                             />
-                            <div className="hidden sm:block text-left">
-                                <span className="text-xs font-serif font-bold text-[#F5F2EA] block leading-tight">
-                                    {currentUser.name}
-                                </span>
-                                <span className="text-[9px] font-extrabold uppercase text-[#DCC8A8]">
-                                    {currentUser.role}
-                                </span>
+                            <div className="text-left">
+                                <div className="text-xs font-bold leading-tight">
+                                    {currentUser.fullName || currentUser.username}
+                                </div>
+                                <div className="text-[9px] text-[#DCC8A8] uppercase tracking-wider font-extrabold">
+                                    {currentUser.roleName || currentUser.role}
+                                </div>
                             </div>
                         </div>
                     )}
-
-                    <Link
-                        to="/dashboard/profile"
-                        className="text-xs font-bold text-slate-300 hover:text-[#DCC8A8] transition"
-                    >
-                        My Profile
-                    </Link>
 
                     <button
                         onClick={handleLogout}
@@ -145,49 +163,41 @@ export default function DashboardLayout() {
 
             <div className="flex flex-1 overflow-hidden">
                 {/* SIDEBAR NAVIGATION */}
-                <aside className="w-64 bg-white border-r border-slate-200 p-4 space-y-5 overflow-y-auto">
-                    {navLinks.map((section, idx) => (
-                        <div key={idx}>
-                            <p className="text-[10px] font-extrabold text-slate-400 px-3 pb-2 uppercase tracking-widest">
-                                {section.group}
-                            </p>
-                            <div className="space-y-1">
-                                {section.items.map(item => {
-                                    const isActive = location.pathname === item.path || (item.path !== '/dashboard' && location.pathname.startsWith(item.path));
-                                    return (
-                                        <Link
-                                            key={item.path}
-                                            to={item.path}
-                                            className={`block px-3.5 py-2 rounded-xl text-xs font-bold transition ${
-                                                isActive
-                                                    ? 'bg-[#081126] text-[#DCC8A8] shadow-md'
-                                                    : 'text-slate-700 hover:bg-slate-100'
-                                            }`}
-                                        >
-                                            <span className="flex items-center gap-2.5">
-                                                {typeof item.icon === 'string' ? (
-                                                    <span
-                                                        className="inline-flex items-center justify-center w-[15px] h-[15px] shrink-0"
-                                                        aria-hidden="true"
-                                                    >
-                                                        {item.icon}
-                                                    </span>
-                                                ) : (
-                                                    <item.icon
-                                                        size={15}
-                                                        strokeWidth={1.8}
-                                                        aria-hidden="true"
-                                                    />
-                                                )}
+                <aside className="w-64 h-full overflow-y-auto bg-[#081126] text-white p-4 space-y-6">
+                    {MENU_SECTIONS.map((section) => {
+                        const allowedItems = section.items.filter((item) => hasAccess(item.roles));
+                        if (allowedItems.length === 0) return null;
 
-                                                {item.label}
-                                            </span>
-                                        </Link>
-                                    );
-                                })}
+                        return (
+                            <div key={section.groupTitle} className="space-y-2">
+                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-3 block">
+                                    {section.groupTitle}
+                                </span>
+
+                                <div className="space-y-1">
+                                    {allowedItems.map((item) => {
+                                        const IconComponent = item.icon;
+                                        return (
+                                            <NavLink
+                                                key={item.path}
+                                                to={item.path}
+                                                end={item.path === '/dashboard/analytics'}
+                                                className={({ isActive }) =>
+                                                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition ${isActive
+                                                        ? 'bg-[#DCC8A8] text-[#081126] shadow-lg font-black'
+                                                        : 'text-slate-300 hover:text-white hover:bg-white/5'
+                                                    }`
+                                                }
+                                            >
+                                                <IconComponent size={18} className="shrink-0" />
+                                                <span>{item.label}</span>
+                                            </NavLink>
+                                        );
+                                    })}
+                                </div>
                             </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </aside>
 
                 {/* MAIN CONTENT AREA */}

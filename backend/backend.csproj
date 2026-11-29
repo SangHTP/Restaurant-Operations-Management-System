@@ -20,6 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="**/bin/**" />
+    <Compile Remove="**/obj/**" />
     <Compile Remove="src\Services\Employee\**\*.cs" />
     <Compile Include="src\Services\Employee\EmployeeApiExtensions.cs" />
     <Compile Include="src\Services\Employee\ShiftManagementApi.cs" />

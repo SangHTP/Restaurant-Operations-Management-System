@@ -22,8 +22,29 @@ export default function Login() {
             navigate(user.role === 'Customer'
                 ? '/my-reservations'
                 : ['Owner', 'Admin', 'Manager'].includes(user.role) ? '/dashboard/accounts' : '/dashboard/profile');
+            const loggedInUser = await loginWithCredentials(formData.username, formData.password);
+
+            // Lấy role an toàn từ user trả về, nếu không có thì đọc từ context hoặc form
+            const rawRole = loggedInUser?.role || loggedInUser?.roleName || loggedInUser?.accountType || '';
+            const role = rawRole.toLowerCase().trim();
+
+            console.log("Logged in user:", loggedInUser, "Role detected:", role);
+
+            if (role === 'customer') {
+                navigate('/'); // Khách hàng -> Về trang khách
+            } else if (['owner', 'admin', 'manager'].includes(role)) {
+                navigate('/dashboard'); // Quản lý cấp cao -> Về Dashboard tổng
+            } else if (role === 'kitchen') {
+                navigate('/dashboard/kitchen'); // Bếp -> Vào thẳng KDS
+            } else if (role === 'cashier') {
+                navigate('/dashboard/billing'); // Thu ngân -> Vào quầy thu ngân
+            } else if (role === 'staff' || role === 'bartender') {
+                navigate('/dashboard/tables'); // Phục vụ -> Vào sơ đồ bàn
+            } else {
+                navigate('/dashboard/profile');
+            }
         } catch (error) {
-            setErrorMessage(error.message);
+            setErrorMessage(error.message || 'Authentication failed. Please check your credentials.');
         } finally {
             setIsLoading(false);
         }
@@ -90,7 +111,7 @@ export default function Login() {
                                 Sign In
                             </h1>
                             <p className="font-sans text-xs text-slate-500 font-medium mt-1">
-                                Sign in with the username and password stored in the account database.
+                                Sign in with your username or email to access your account.
                             </p>
                         </div>
 
@@ -103,7 +124,7 @@ export default function Login() {
                                     type="text"
                                     required
                                     autoComplete="username"
-                                    placeholder="username"
+                                    placeholder="username or email"
                                     value={formData.username}
                                     onChange={(e) => setFormData({ ...formData, username: e.target.value })}
                                     className="w-full bg-white/90 border border-slate-300 rounded-xl px-4 py-3 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#081126] transition shadow-xs"
