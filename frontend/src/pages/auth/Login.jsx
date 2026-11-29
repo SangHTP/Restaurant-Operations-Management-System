@@ -19,7 +19,9 @@ export default function Login() {
         setErrorMessage('');
         try {
             const user = await loginWithCredentials(formData.username, formData.password);
-            navigate(['Owner', 'Admin', 'Manager'].includes(user.role) ? '/dashboard/accounts' : '/dashboard/profile');
+            navigate(user.role === 'Customer'
+                ? '/my-reservations'
+                : ['Owner', 'Admin', 'Manager'].includes(user.role) ? '/dashboard/accounts' : '/dashboard/profile');
         } catch (error) {
             setErrorMessage(error.message);
         } finally {

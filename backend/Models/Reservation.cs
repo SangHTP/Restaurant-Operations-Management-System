@@ -15,9 +15,12 @@ public class Reservation
     [ForeignKey(nameof(TableID))]
     public Table? Table { get; set; }
 
-    public int EmployeeID { get; set; }
+    public int? EmployeeID { get; set; }
 
     public int? CustomerID { get; set; }
+
+    [ForeignKey(nameof(CustomerID))]
+    public Customer? Customer { get; set; }
 
     [Required]
     public string CustomerName { get; set; } = string.Empty;
@@ -34,4 +37,5 @@ public class Reservation
     public DateTime? CreatedAt { get; set; }
 
     public ICollection<ReservationFeedback> Feedbacks { get; set; } = new List<ReservationFeedback>();
+    public ReservationPreorder? Preorder { get; set; }
 }

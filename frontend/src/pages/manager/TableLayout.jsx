@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { INITIAL_AREAS, INITIAL_TABLES, STATUS_STYLES, TABLE_STATUSES } from '../../data/mockTables';
+import { STATUS_STYLES, TABLE_STATUSES } from '../../data/tableStatusStyles';
 import { useAuth } from '../../context/AuthContext';
 import { getAreas, createArea, updateArea, deleteArea } from '../../api/areaApi';
 import { getTables, createTable, updateTable, deleteTable } from '../../api/tableApi';
@@ -87,9 +87,9 @@ export default function TableLayout() {
     const isManager = currentUser?.role === 'Manager' || currentUser?.role === 'Owner';
     const isStaff = currentUser?.role === 'Staff' || isManager;
 
-    const [areas, setAreas] = useState(INITIAL_AREAS);
-    const [tables, setTables] = useState(INITIAL_TABLES);
-    const [selectedAreaId, setSelectedAreaId] = useState('area-1');
+    const [areas, setAreas] = useState([]);
+    const [tables, setTables] = useState([]);
+    const [selectedAreaId, setSelectedAreaId] = useState('');
     const [selectedTable, setSelectedTable] = useState(null);
     const [viewMode, setViewMode] = useState('floorplan');
     const [listTab, setListTab] = useState('tables'); // 'tables' | 'areas'

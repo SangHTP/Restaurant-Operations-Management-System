@@ -1,85 +1,75 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import IconGlyph from '../../components/common/IconGlyph';
-
-const AREAS = [
-    {
-        id: 'area-1',
-        name: 'Grand Dining Hall',
-        icon: '🏛️',
-        capacity: 60,
-        description: 'Atmospheric main hall featuring live piano & violin performances',
-        stageText: 'LIVE PIANO & VIOLIN STAGE',
-        ambientBg: 'from-amber-950/20 to-slate-950',
-    },
-    {
-        id: 'area-2',
-        name: 'Botanical Garden Lounge',
-        icon: '🌿',
-        capacity: 24,
-        description: 'Alfresco dining surrounded by lush indoor water fountains & flora',
-        stageText: 'BOTANICAL WATERFALL & LIGHTED FOUNTAIN',
-        ambientBg: 'from-emerald-950/20 to-slate-950',
-    },
-    {
-        id: 'area-3',
-        name: 'Sky Bar Terrace',
-        icon: '🍸',
-        capacity: 30,
-        description: 'Rooftop dining with 360° panoramic city skyline views',
-        stageText: 'PANORAMIC CITY NIGHT SKYLINE VIEW',
-        ambientBg: 'from-sky-950/20 to-slate-950',
-    },
-    {
-        id: 'area-4',
-        name: 'Private Sommelier Suite',
-        icon: '👑',
-        capacity: 16,
-        description: 'Exclusive enclosed dining rooms with private wine sommelier service',
-        stageText: 'VINTAGE SOMMELIER WINE CELLAR WALL',
-        ambientBg: 'from-purple-950/20 to-slate-950',
-    },
-];
-
-const INITIAL_TABLES_LAYOUT = {
-    'area-1': [
-        { id: 'M01', name: 'Table M01', seats: 4, view: 'Front Stage', status: 'available', shape: 'rect', perk: 'Prime acoustics & stage view' },
-        { id: 'M02', name: 'Table M02', seats: 4, view: 'Front Stage', status: 'reserved', shape: 'rect', perk: 'Direct piano proximity' },
-        { id: 'M03', name: 'Table M03', seats: 6, view: 'VIP Center', status: 'available', shape: 'round', perk: 'Spacious central dining' },
-        { id: 'M04', name: 'Table M04', seats: 2, view: 'Window View', status: 'available', shape: 'square', perk: 'Romantic street view' },
-        { id: 'M05', name: 'Table M05', seats: 4, view: 'Window View', status: 'reserved', shape: 'rect', perk: 'Cozy booth arrangement' },
-        { id: 'M06', name: 'Table M06', seats: 8, view: 'Grand Family', status: 'available', shape: 'round', perk: 'Large family banquet table' },
-        { id: 'M07', name: 'Table M07', seats: 4, view: 'Quiet Corner', status: 'available', shape: 'square', perk: 'Private & discreet corner' },
-        { id: 'M08', name: 'Table M08', seats: 2, view: 'Quiet Corner', status: 'reserved', shape: 'square', perk: 'Intimate date table' },
-    ],
-    'area-2': [
-        { id: 'V01', name: 'Garden V01', seats: 6, view: 'Waterfall View', status: 'available', shape: 'round', perk: 'Sounds of soothing water' },
-        { id: 'V02', name: 'Garden V02', seats: 4, view: 'Gazebo Shade', status: 'reserved', shape: 'rect', perk: 'Enclosed botanical canopy' },
-        { id: 'V03', name: 'Garden V03', seats: 6, view: 'Poolside', status: 'available', shape: 'round', perk: 'Illuminated pool view' },
-        { id: 'V04', name: 'Garden V04', seats: 8, view: 'Grand Terrace', status: 'available', shape: 'rect', perk: 'Open air garden dining' },
-    ],
-    'area-3': [
-        { id: 'S01', name: 'Sky Bar S01', seats: 2, view: 'Rooftop Edge', status: 'available', shape: 'square', perk: 'Direct glass balcony view' },
-        { id: 'S02', name: 'Sky Bar S02', seats: 2, view: 'Rooftop Edge', status: 'reserved', shape: 'square', perk: 'City skyline sunset spot' },
-        { id: 'S03', name: 'Sky Bar S03', seats: 4, view: 'Cocktail Lounge', status: 'available', shape: 'rect', perk: 'Beside main mixology bar' },
-        { id: 'S04', name: 'Sky Bar S04', seats: 6, view: 'DJ & Music Front', status: 'available', shape: 'round', perk: 'Lively lounge vibe' },
-    ],
-    'area-4': [
-        { id: 'R01', name: 'Royal Suite R01', seats: 8, view: 'Private Balcony', status: 'available', shape: 'round', perk: 'Personal butler & private lounge' },
-        { id: 'R02', name: 'Royal Suite R02', seats: 8, view: 'Wine Cellar View', status: 'available', shape: 'round', perk: 'Sommelier tasting setup included' },
-    ]
-};
+import { getAreas } from '../../api/areaApi';
+import { getTables } from '../../api/tableApi';
+import { createCustomerReservation } from '../../api/reservationApi';
+import { getMenuItems } from '../../api/menuApi';
 
 export default function RestaurantLayout() {
     const { currentUser } = useAuth();
     const navigate = useNavigate();
 
-    const [selectedArea, setSelectedArea] = useState(AREAS[0]);
+    const [areas, setAreas] = useState([]);
+    const [tables, setTables] = useState([]);
+    const [menuItems, setMenuItems] = useState([]);
+    const [preorderQuantities, setPreorderQuantities] = useState({});
+    const [selectedArea, setSelectedArea] = useState(null);
     const [selectedTable, setSelectedTable] = useState(null);
     const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
     const [toast, setToast] = useState('');
+
+    useEffect(() => {
+        let active = true;
+        Promise.all([getAreas(), getTables()])
+            .then(([apiAreas, apiTables]) => {
+                if (!active) return;
+                const mappedAreas = apiAreas.map((area, index) => ({
+                    id: String(area.areaID ?? area.AreaID),
+                    name: area.areaName ?? area.AreaName ?? 'Dining Area',
+                    icon: ['🏛️', '🌿', '🍸', '👑'][index % 4],
+                    capacity: apiTables
+                        .filter((table) => String(table.areaID ?? table.AreaID) === String(area.areaID ?? area.AreaID))
+                        .reduce((sum, table) => sum + Number(table.capacity ?? table.Capacity ?? 0), 0),
+                    description: area.description ?? area.Description ?? '',
+                    stageText: area.areaName ?? area.AreaName ?? 'DINING AREA',
+                    ambientBg: 'from-amber-950/20 to-slate-950',
+                }));
+                const mappedTables = apiTables.map((table) => {
+                    const areaId = String(table.areaID ?? table.AreaID);
+                    const status = String(table.status ?? table.Status ?? 'Available').toLowerCase();
+                    return {
+                        id: String(table.tableID ?? table.TableID),
+                        areaId,
+                        name: table.tableName ?? table.TableName ?? `Table ${table.tableID ?? ''}`,
+                        seats: Number(table.capacity ?? table.Capacity ?? 2),
+                        view: 'Dining area',
+                        status: status === 'occupied' || status === 'reserved' ? 'reserved' : 'available',
+                        shape: Number(table.capacity ?? table.Capacity ?? 2) >= 6 ? 'round' : 'square',
+                        perk: table.description ?? 'Restaurant seating',
+                    };
+                });
+                setAreas(mappedAreas);
+                setTables(mappedTables);
+                if (mappedAreas.length > 0) setSelectedArea(mappedAreas[0]);
+            })
+            .catch((error) => setToast(error.message));
+        return () => { active = false; };
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        getMenuItems()
+            .then((items) => {
+                if (active) setMenuItems(items.filter((item) => item.isActive ?? item.IsActive ?? true));
+            })
+            .catch((error) => {
+                if (active) setToast(error.message || 'Could not load the menu.');
+            });
+        return () => { active = false; };
+    }, []);
 
     // Booking Form State for Guest / Customer
     const [bookingData, setBookingData] = useState({
@@ -92,7 +82,9 @@ export default function RestaurantLayout() {
         occasion: 'Dining',
     });
 
-    const currentTables = INITIAL_TABLES_LAYOUT[selectedArea.id] || [];
+    const currentTables = selectedArea
+        ? tables.filter((table) => table.areaId === selectedArea.id)
+        : [];
 
     const handleSelectTable = (tbl) => {
         if (tbl.status === 'reserved') return;
@@ -109,12 +101,32 @@ export default function RestaurantLayout() {
         }
     };
 
-    const handleConfirmBooking = (e) => {
+    const handleConfirmBooking = async (e) => {
         e.preventDefault();
-        setIsBookingModalOpen(false);
-        setToast(`Table ${selectedTable.name} (${selectedArea.name}) reserved successfully for ${bookingData.customerName || 'Guest'}!`);
-        setSelectedTable(null);
-        setTimeout(() => setToast(''), 4500);
+        try {
+            if (!selectedTable || !selectedArea) {
+                throw new Error('Please select a table.');
+            }
+            const reservationTime = new Date(`${bookingData.date}T${bookingData.time}:00`);
+            await createCustomerReservation({
+                numberOfGuests: bookingData.guests,
+                reservationTime: reservationTime.toISOString(),
+                tableID: selectedTable.id,
+                preorderItems: Object.entries(preorderQuantities)
+                    .filter(([, quantity]) => Number(quantity) > 0)
+                    .map(([menuItemID, quantity]) => ({
+                        menuItemID: Number(menuItemID),
+                        quantity: Number(quantity),
+                    })),
+            });
+            setIsBookingModalOpen(false);
+            setToast(`Reservation created for ${selectedTable.name} (${selectedArea.name})`);
+            setSelectedTable(null);
+            setPreorderQuantities({});
+            setTimeout(() => setToast(''), 4500);
+        } catch (error) {
+            setToast(error.message);
+        }
     };
 
     // Calculate map columns based on table count for a balanced floor plan.
@@ -185,9 +197,9 @@ export default function RestaurantLayout() {
 
             {/* ZONE / AREA SELECTION TABS */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                {AREAS.map(area => {
-                    const isActive = selectedArea.id === area.id;
-                    const tableCount = INITIAL_TABLES_LAYOUT[area.id]?.length || 0;
+                {areas.map(area => {
+                    const isActive = selectedArea?.id === area.id;
+                    const tableCount = tables.filter((table) => table.areaId === area.id).length;
                     return (
                         <button
                             key={area.id}
@@ -240,7 +252,7 @@ export default function RestaurantLayout() {
                 <div className="relative py-5 px-6 border-b border-white/10 bg-gradient-to-r from-slate-950 via-[#0a1630] to-slate-950 text-center">
                     <div className="w-full max-w-xl mx-auto h-1.5 bg-gradient-to-r from-transparent via-[#DCC8A8] to-transparent rounded-full shadow-[0_0_20px_#DCC8A8]" />
                     <h2 className="text-xs font-black text-[#DCC8A8] tracking-[0.25em] uppercase mt-2.5">
-                        {selectedArea.stageText}
+                        {selectedArea?.stageText || 'Loading dining areas...'}
                     </h2>
                     <span className="text-[9px] text-slate-400 font-mono block mt-0.5">
                         ✦ MAIN AMBIANCE DIRECTION ✦
@@ -359,7 +371,7 @@ export default function RestaurantLayout() {
                             <div className="flex items-center gap-2">
                                 <span className="font-serif text-lg font-bold text-[#F5F2EA]">{selectedTable.name}</span>
                                 <span className="bg-[#DCC8A8]/20 border border-[#DCC8A8]/40 text-[#DCC8A8] text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase">
-                                    {selectedArea.name}
+                                    {selectedArea?.name || 'Select an area'}
                                 </span>
                             </div>
                             <p className="text-xs text-slate-300 mt-0.5">
@@ -399,7 +411,7 @@ export default function RestaurantLayout() {
                                     ✦ LUMIÈRE TABLE RESERVATION ✦
                                 </span>
                                 <h3 className="font-serif font-bold text-xl text-white mt-1">
-                                    {!currentUser ? 'Sign In to Reserve' : `${selectedTable.name} (${selectedArea.name})`}
+                                    {!currentUser ? 'Sign In to Reserve' : `${selectedTable.name} (${selectedArea?.name || ''})`}
                                 </h3>
                                 {currentUser && (
                                     <p className="text-[11px] text-slate-300 mt-0.5 flex items-center gap-1">
@@ -424,7 +436,7 @@ export default function RestaurantLayout() {
                                 <div>
                                     <h4 className="font-serif font-bold text-xl text-slate-900">Sign In Required</h4>
                                     <p className="text-xs text-slate-500 mt-2 leading-relaxed max-w-sm mx-auto">
-                                        To reserve <span className="text-amber-700 font-bold">{selectedTable.name} ({selectedArea.name})</span>, please sign in first.
+                                        To reserve <span className="text-amber-700 font-bold">{selectedTable.name} ({selectedArea?.name || ''})</span>, please sign in first.
                                     </p>
                                 </div>
                                 <div className="flex flex-col gap-3">
@@ -531,6 +543,42 @@ export default function RestaurantLayout() {
                                             <option value="Business">Business Dinner</option>
                                         </select>
                                     </div>
+                                </div>
+
+                                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                                    <label className="block font-bold text-slate-700 uppercase tracking-wider mb-2">
+                                        Pre-order dishes (optional)
+                                    </label>
+                                    <div className="max-h-44 space-y-2 overflow-y-auto">
+                                        {menuItems.map((item) => {
+                                            const id = item.menuItemID ?? item.MenuItemID;
+                                            const name = item.itemName ?? item.ItemName;
+                                            const price = Number(item.price ?? item.Price ?? 0);
+                                            const quantity = Number(preorderQuantities[id] || 0);
+                                            return (
+                                                <div key={id} className="flex items-center justify-between gap-3 text-xs">
+                                                    <span className="min-w-0 flex-1 text-slate-700">
+                                                        {name} <span className="text-slate-500">· {price.toLocaleString()} VND</span>
+                                                    </span>
+                                                    <div className="flex items-center gap-2">
+                                                        <button type="button" aria-label={`Remove one ${name}`} disabled={!quantity}
+                                                            onClick={() => setPreorderQuantities((prev) => ({ ...prev, [id]: Math.max(0, Number(prev[id] || 0) - 1) }))}
+                                                            className="h-7 w-7 rounded bg-white font-bold disabled:opacity-40">−</button>
+                                                        <span className="w-5 text-center font-semibold">{quantity}</span>
+                                                        <button type="button" aria-label={`Add one ${name}`}
+                                                            onClick={() => setPreorderQuantities((prev) => ({ ...prev, [id]: Math.min(1000, Number(prev[id] || 0) + 1) }))}
+                                                            className="h-7 w-7 rounded bg-white font-bold">+</button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                        {menuItems.length === 0 && (
+                                            <p className="text-xs text-slate-500">The menu is currently unavailable.</p>
+                                        )}
+                                    </div>
+                                    <p className="mt-2 text-[10px] text-slate-500">
+                                        Your dishes are saved with the reservation and sent to the kitchen only after staff confirms it.
+                                    </p>
                                 </div>
 
                                 <div>

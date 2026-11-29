@@ -9,6 +9,8 @@ public class Customer
     [Key]
     public int CustomerID { get; set; }
 
+    public int? AccountID { get; set; }
+
     [Required]
     [StringLength(100)]
     public string FullName { get; set; } = string.Empty;

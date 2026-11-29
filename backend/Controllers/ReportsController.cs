@@ -49,7 +49,8 @@ public class ReportsController : ControllerBase
         var reservationsToday = await _context.Reservations
             .CountAsync(reservation => reservation.ReservationTime >= today
                 && reservation.ReservationTime < tomorrow
-                && reservation.Status != CancelledStatus);
+                && reservation.Status != "Cancelled"
+                && reservation.Status != "Đã hủy");
         var averageRating = await _context.Feedbacks
             .Where(feedback => !feedback.IsHidden)
             .Select(feedback => (double?)feedback.Rating)

@@ -39,8 +39,46 @@ namespace backend.src.Services.Employee
                     {
                         var principal = context.Principal;
                         var identity = principal?.Identity as ClaimsIdentity;
-                        var employeeIdValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-                        if (identity is null || !int.TryParse(employeeIdValue, out var employeeId))
+                        var accountType = principal?.FindFirstValue("accountType");
+                        var accountIdValue = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                        if (identity is null || !int.TryParse(accountIdValue, out var accountId))
+                        {
+                            context.RejectPrincipal();
+                            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                            return;
+                        }
+
+                        if (accountType == "Customer")
+                        {
+                            const string customerSql = """
+                                SELECT c.CustomerID, a.Username, c.FullName, c.Email, c.Phone
+                                FROM dbo.Customers c
+                                INNER JOIN dbo.Accounts a ON a.AccountID = c.AccountID
+                                WHERE c.CustomerID = @CustomerID
+                                  AND a.AccountType = 'Customer'
+                                  AND a.IsActive = 1;
+                                """;
+                            await using var customerConnection = new SqlConnection(connectionString);
+                            await customerConnection.OpenAsync(context.HttpContext.RequestAborted);
+                            await using var customerCommand = new SqlCommand(customerSql, customerConnection);
+                            customerCommand.Parameters.Add("@CustomerID", SqlDbType.Int).Value = accountId;
+                            await using var customerReader = await customerCommand.ExecuteReaderAsync(context.HttpContext.RequestAborted);
+                            if (!await customerReader.ReadAsync(context.HttpContext.RequestAborted))
+                            {
+                                context.RejectPrincipal();
+                                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                                return;
+                            }
+
+                            UpdateClaim(identity, ClaimTypes.Role, "Customer");
+                            UpdateClaim(identity, ClaimTypes.Name, customerReader.GetString(1));
+                            UpdateClaim(identity, "fullName", customerReader.GetString(2));
+                            UpdateClaim(identity, "phone", customerReader.GetString(4));
+                            UpdateClaim(identity, ClaimTypes.Email, customerReader.IsDBNull(3) ? null : customerReader.GetString(3));
+                            return;
+                        }
+
+                        if (accountType != "Employee")
                         {
                             context.RejectPrincipal();
                             await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -53,12 +91,13 @@ namespace backend.src.Services.Employee
                             INNER JOIN dbo.Accounts a ON a.EmployeeID = e.EmployeeID
                             INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
                             LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                            WHERE e.EmployeeID = @EmployeeID AND a.IsActive = 1 AND e.IsActive = 1;
+                            WHERE e.EmployeeID = @EmployeeID AND a.AccountType = 'Employee'
+                              AND a.IsActive = 1 AND e.IsActive = 1;
                             """;
                         await using var connection = new SqlConnection(connectionString);
                         await connection.OpenAsync(context.HttpContext.RequestAborted);
                         await using var command = new SqlCommand(sql, connection);
-                        command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = employeeId;
+                        command.Parameters.Add("@EmployeeID", SqlDbType.Int).Value = accountId;
                         await using var reader = await command.ExecuteReaderAsync(context.HttpContext.RequestAborted);
                         if (!await reader.ReadAsync(context.HttpContext.RequestAborted))
                         {
@@ -126,6 +165,171 @@ namespace backend.src.Services.Employee
         private static void MapEmployeeEndpoints(WebApplication app, string connectionString)
         {
             app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
+
+            app.MapGet("/api/accounts", async (
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                var roleName = context.User.FindFirstValue(ClaimTypes.Role);
+                var isElevated = IsElevatedRole(roleName);
+                if (!isElevated && roleName != "Manager") return Results.Forbid();
+
+                var departmentId = GetDepartmentId(context.User);
+                if (roleName == "Manager" && departmentId is null)
+                    return Results.Problem(
+                        "Assign this Manager to a department before managing accounts.",
+                        statusCode: StatusCodes.Status403Forbidden);
+
+                const string sql = """
+                    SELECT e.EmployeeID, 'Employee' AS AccountType, a.Username, e.FullName, e.Email, e.Phone,
+                           r.RoleName, CONVERT(bit, CASE WHEN e.IsActive = 1 AND a.IsActive = 1 THEN 1 ELSE 0 END),
+                           e.CreatedAt, e.DepartmentID, d.DepartmentName
+                    FROM dbo.Employees e
+                    INNER JOIN dbo.Accounts a ON a.EmployeeID = e.EmployeeID
+                    INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
+                    LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
+                    WHERE @IsElevated = 1 OR (e.DepartmentID = @DepartmentID AND r.RoleName IN (N'Staff', N'Kitchen'))
+                    UNION ALL
+                    SELECT c.CustomerID, 'Customer', COALESCE(c.Username, ''), c.FullName, c.Email, c.Phone,
+                           'Customer', c.IsActive, c.CreatedAt, CAST(NULL AS int), CAST(NULL AS nvarchar(100))
+                    FROM dbo.Customers c
+                    WHERE @IsElevated = 1
+                    ORDER BY AccountType, FullName;
+                    """;
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var command = new SqlCommand(sql, connection);
+                command.Parameters.Add("@IsElevated", SqlDbType.Bit).Value = isElevated;
+                command.Parameters.Add("@DepartmentID", SqlDbType.Int).Value = departmentId ?? (object)DBNull.Value;
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                var accounts = new List<object>();
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    accounts.Add(new
+                    {
+                        accountId = reader.GetInt32(0),
+                        accountType = reader.GetString(1),
+                        username = reader.GetString(2),
+                        fullName = reader.GetString(3),
+                        email = reader.IsDBNull(4) ? null : reader.GetString(4),
+                        phone = reader.GetString(5),
+                        roleName = reader.GetString(6),
+                        status = reader.GetBoolean(7) ? "Active" : "Inactive",
+                        createdAt = reader.IsDBNull(8) ? (DateTime?)null : reader.GetDateTime(8),
+                        departmentId = reader.IsDBNull(9) ? (int?)null : reader.GetInt32(9),
+                        departmentName = reader.IsDBNull(10) ? null : reader.GetString(10)
+                    });
+                }
+
+                return Results.Ok(accounts);
+            }).RequireAuthorization();
+
+            app.MapPost("/api/auth/customer/register", async (
+                CustomerRegistrationRequest request,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                var fullName = request.FullName?.Trim();
+                var email = request.Email?.Trim();
+                var phone = request.Phone?.Trim();
+                if (string.IsNullOrWhiteSpace(fullName) || fullName.Length > 100)
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["fullName"] = ["Enter a name between 1 and 100 characters."]
+                    });
+                if (string.IsNullOrWhiteSpace(email) || email.Length > 50 ||
+                    !System.Net.Mail.MailAddress.TryCreate(email, out _))
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["email"] = ["Enter a valid email address."]
+                    });
+                if (string.IsNullOrWhiteSpace(phone) || phone.Length > 15)
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["phone"] = ["Enter a phone number no longer than 15 characters."]
+                    });
+                if (string.IsNullOrEmpty(request.Password) || request.Password.Length < 8 || request.Password.Length > 128)
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["password"] = ["Password must be between 8 and 128 characters."]
+                    });
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(
+                    IsolationLevel.Serializable,
+                    cancellationToken);
+
+                const string existingSql = """
+                    SELECT CASE WHEN
+                        EXISTS (SELECT 1 FROM dbo.Accounts WITH (UPDLOCK, HOLDLOCK) WHERE Username = @Username)
+                        OR EXISTS (SELECT 1 FROM dbo.Customers WITH (UPDLOCK, HOLDLOCK) WHERE Email = @Email)
+                        OR EXISTS (SELECT 1 FROM dbo.Customers WITH (UPDLOCK, HOLDLOCK) WHERE Phone = @Phone)
+                    THEN 1 ELSE 0 END;
+                    """;
+                await using (var existingCommand = new SqlCommand(existingSql, connection, (SqlTransaction)transaction))
+                {
+                    existingCommand.Parameters.Add("@Username", SqlDbType.VarChar, 50).Value = email;
+                    existingCommand.Parameters.Add("@Email", SqlDbType.VarChar, 100).Value = email;
+                    existingCommand.Parameters.Add("@Phone", SqlDbType.VarChar, 15).Value = phone;
+                    if (Convert.ToInt32(await existingCommand.ExecuteScalarAsync(cancellationToken)) == 1)
+                        return Results.Conflict(new { message = "An account with this email or phone number already exists." });
+                }
+
+                var passwordHash = HashPassword(request.Password);
+                const string accountSql = """
+                    INSERT INTO dbo.Accounts (Username, PasswordHash, AccountType, IsActive)
+                    OUTPUT INSERTED.AccountID
+                    VALUES (@Username, @PasswordHash, 'Customer', 1);
+                    """;
+                int accountId;
+                await using (var accountCommand = new SqlCommand(accountSql, connection, (SqlTransaction)transaction))
+                {
+                    accountCommand.Parameters.Add("@Username", SqlDbType.VarChar, 50).Value = email;
+                    accountCommand.Parameters.Add("@PasswordHash", SqlDbType.VarChar, 255).Value = passwordHash;
+                    accountId = Convert.ToInt32(await accountCommand.ExecuteScalarAsync(cancellationToken));
+                }
+
+                const string customerSql = """
+                    INSERT INTO dbo.Customers (AccountID, FullName, Phone, Email, RewardPoints)
+                    OUTPUT INSERTED.CustomerID
+                    VALUES (@AccountID, @FullName, @Phone, @Email, 0);
+                    """;
+                int customerId;
+                await using (var customerCommand = new SqlCommand(customerSql, connection, (SqlTransaction)transaction))
+                {
+                    customerCommand.Parameters.Add("@AccountID", SqlDbType.Int).Value = accountId;
+                    customerCommand.Parameters.Add("@FullName", SqlDbType.NVarChar, 100).Value = fullName;
+                    customerCommand.Parameters.Add("@Phone", SqlDbType.VarChar, 15).Value = phone;
+                    customerCommand.Parameters.Add("@Email", SqlDbType.VarChar, 100).Value = email;
+                    customerId = Convert.ToInt32(await customerCommand.ExecuteScalarAsync(cancellationToken));
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+                var claims = new List<Claim>
+                {
+                    new(ClaimTypes.NameIdentifier, customerId.ToString()),
+                    new(ClaimTypes.Name, email),
+                    new(ClaimTypes.Role, "Customer"),
+                    new("accountType", "Customer"),
+                    new("fullName", fullName),
+                    new("phone", phone),
+                    new(ClaimTypes.Email, email)
+                };
+                await context.SignInAsync(
+                    CookieAuthenticationDefaults.AuthenticationScheme,
+                    new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
+
+                return Results.Created("/api/auth/me", new
+                {
+                    customerId,
+                    username = email,
+                    fullName,
+                    email,
+                    phone,
+                    roleName = "Customer"
+                });
+            });
 
             // KITCHEN TICKETS
             app.MapGet("/api/kitchen/tickets", async (HttpContext context, CancellationToken cancellationToken) =>
@@ -195,7 +399,8 @@ namespace backend.src.Services.Employee
                     INNER JOIN dbo.Employees e ON e.EmployeeID = a.EmployeeID
                     INNER JOIN dbo.Roles r ON r.RoleID = e.RoleID
                     LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
-                    WHERE (a.Username = @Username OR e.Email = @Username)
+                    WHERE a.AccountType = 'Employee'
+                      AND (a.Username = @Username OR e.Email = @Username)
                       AND a.IsActive = 1 AND e.IsActive = 1;
                     """;
                 await using var connection = new SqlConnection(connectionString);
@@ -233,6 +438,7 @@ namespace backend.src.Services.Employee
                     new("phone", phone)
                 };
                 if (email is not null) claims.Add(new Claim(ClaimTypes.Email, email));
+                claims.Add(new Claim("accountType", "Employee"));
                 if (departmentId is int assignedDepartmentId)
                 {
                     claims.Add(new Claim("departmentId", assignedDepartmentId.ToString()));
@@ -256,10 +462,84 @@ namespace backend.src.Services.Employee
                 });
             });
 
+            app.MapPost("/api/auth/customer/login", async (
+                LoginRequest request,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
+                    return Results.Unauthorized();
+
+                await using var connection = new SqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                const string customerSql = """
+                    SELECT c.CustomerID, a.Username, c.FullName, c.Email, c.Phone, a.PasswordHash
+                    FROM dbo.Accounts a
+                    INNER JOIN dbo.Customers c ON c.AccountID = a.AccountID
+                    WHERE a.AccountType = 'Customer'
+                      AND (a.Username = @Username OR c.Email = @Username)
+                      AND a.IsActive = 1;
+                    """;
+                await using var command = new SqlCommand(customerSql, connection);
+                command.Parameters.Add("@Username", SqlDbType.VarChar, 100).Value = request.Username.Trim();
+                int customerId;
+                string username;
+                string fullName;
+                string? email;
+                string phone;
+                await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                {
+                    if (!await reader.ReadAsync(cancellationToken) ||
+                        !VerifyPassword(request.Password, reader.IsDBNull(5) ? null : reader.GetString(5)))
+                        return Results.Unauthorized();
+                    customerId = reader.GetInt32(0);
+                    username = reader.GetString(1);
+                    fullName = reader.GetString(2);
+                    email = reader.IsDBNull(3) ? null : reader.GetString(3);
+                    phone = reader.GetString(4);
+                }
+
+                var claims = new List<Claim>
+                {
+                    new(ClaimTypes.NameIdentifier, customerId.ToString()),
+                    new(ClaimTypes.Name, username),
+                    new(ClaimTypes.Role, "Customer"),
+                    new("accountType", "Customer"),
+                    new("fullName", fullName),
+                    new("phone", phone)
+                };
+                if (email is not null) claims.Add(new Claim(ClaimTypes.Email, email));
+                await context.SignInAsync(
+                    CookieAuthenticationDefaults.AuthenticationScheme,
+                    new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
+
+                return Results.Ok(new
+                {
+                    customerId,
+                    username,
+                    fullName,
+                    email,
+                    phone,
+                    roleName = "Customer"
+                });
+            });
+
             app.MapGet("/api/auth/me", (HttpContext context) =>
             {
                 var user = context.User;
                 if (user.Identity?.IsAuthenticated != true) return Results.Unauthorized();
+                if (user.FindFirstValue("accountType") == "Customer")
+                {
+                    return Results.Ok(new
+                    {
+                        customerId = int.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!),
+                        username = user.Identity.Name,
+                        fullName = user.FindFirstValue("fullName"),
+                        email = user.FindFirstValue(ClaimTypes.Email),
+                        phone = user.FindFirstValue("phone"),
+                        roleName = user.FindFirstValue(ClaimTypes.Role)
+                    });
+                }
                 return Results.Ok(new
                 {
                     employeeId = int.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!),
@@ -779,9 +1059,18 @@ namespace backend.src.Services.Employee
             }
             catch { return false; }
         }
+
+        private static void UpdateClaim(ClaimsIdentity identity, string claimType, string? value)
+        {
+            foreach (var existingClaim in identity.FindAll(claimType).ToList())
+                identity.RemoveClaim(existingClaim);
+            if (value is not null)
+                identity.AddClaim(new Claim(claimType, value));
+        }
     }
 
     public sealed record LoginRequest(string Username, string Password);
+    public sealed record CustomerRegistrationRequest(string? FullName, string? Email, string? Phone, string? Password);
     public sealed record KitchenTicketResponse(int OrderId, string Table, string Server, DateTime? CreatedAt, List<KitchenTicketItemResponse> Items);
     public sealed record KitchenTicketItemResponse(int Id, string Name, int Quantity, string? Note, string Status);
     public sealed record EmployeeRequest(string FullName, string Phone, string? Email, string RoleName, int? DepartmentId, string? Position, string? Status);

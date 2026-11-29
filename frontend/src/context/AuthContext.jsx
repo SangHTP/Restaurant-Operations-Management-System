@@ -77,11 +77,8 @@ export const MOCK_ACCOUNTS_DB = [
 ];
 
 export function AuthProvider({ children }) {
-    // Initial user from localStorage or null
-    const [currentUser, setCurrentUser] = useState(() => {
-        const saved = localStorage.getItem('lumiere_auth_user');
-        return saved ? JSON.parse(saved) : null;
-    });
+    const [currentUser, setCurrentUser] = useState(null);
+    const [authReady, setAuthReady] = useState(false);
 
     useEffect(() => {
         let isMounted = true;
@@ -91,12 +88,13 @@ export function AuthProvider({ children }) {
                 if (user) {
                     setCurrentUser(mapAuthenticatedUser(user));
                 } else {
-                    setCurrentUser((savedUser) =>
-                        savedUser && savedUser.role !== 'Customer' ? null : savedUser
-                    );
+                    setCurrentUser(null);
                 }
             })
-            .catch((error) => console.error('Unable to restore the authenticated session:', error));
+            .catch((error) => console.error('Unable to restore the authenticated session:', error))
+            .finally(() => {
+                if (isMounted) setAuthReady(true);
+            });
         return () => {
             isMounted = false;
         };
@@ -140,6 +138,12 @@ export function AuthProvider({ children }) {
         return user;
     };
 
+    const registerCustomer = async (customer) => {
+        const user = mapAuthenticatedUser(await authApi.registerCustomer(customer));
+        setCurrentUser(user);
+        return user;
+    };
+
     // Logout
     const logout = async () => {
         setCurrentUser(null);
@@ -154,7 +158,7 @@ export function AuthProvider({ children }) {
     };
 
     return (
-        <AuthContext.Provider value={{ currentUser, setCurrentUser, login, loginWithCredentials, logout, updateProfile }}>
+        <AuthContext.Provider value={{ currentUser, authReady, setCurrentUser, login, loginWithCredentials, registerCustomer, logout, updateProfile }}>
             {children}
         </AuthContext.Provider>
     );
@@ -162,6 +166,20 @@ export function AuthProvider({ children }) {
 
 function mapAuthenticatedUser(user) {
     const role = user.roleName;
+    if (role === 'Customer') {
+        return {
+            id: `CUS-${user.customerId}`,
+            customerId: user.customerId,
+            username: user.username,
+            role,
+            name: user.fullName,
+            email: user.email ?? '',
+            phone: user.phone,
+            avatar: customerAvatar,
+            status: 'Active',
+        };
+    }
+
     const avatar = role === 'Kitchen' ? chefAvatar :
         ['Manager', 'Owner', 'Admin'].includes(role) ? ownAvatar : staffAvatar;
     return {

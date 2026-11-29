@@ -1,86 +1,48 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import IconGlyph from '../../components/common/IconGlyph';
-
-const INITIAL_ORDER_HISTORY = [
-    {
-        id: 'ORD-8780',
-        table: 'Table M03',
-        server: 'Staff Le Minh',
-        status: 'Completed',
-        items: [
-            { name: 'Wagyu A5 Ribeye Flambé', qty: 2, price: 1200000 },
-            { name: 'Truffle Mushroom Risotto', qty: 1, price: 450000 },
-            { name: 'Gold Leaf Cocktails', qty: 2, price: 250000 },
-        ],
-        total: 3350000,
-        createdAt: '2026-10-20 19:15',
-        completedAt: '2026-10-20 20:45',
-        paymentMethod: 'Credit Card',
-    },
-    {
-        id: 'ORD-8775',
-        table: 'Table V01',
-        server: 'Staff Nguyen An',
-        status: 'Completed',
-        items: [
-            { name: 'Galaxy Lobster Hotpot', qty: 1, price: 1800000 },
-            { name: 'Grilled King Prawns', qty: 2, price: 680000 },
-        ],
-        total: 3160000,
-        createdAt: '2026-10-19 20:00',
-        completedAt: '2026-10-19 21:30',
-        paymentMethod: 'VNPay QR',
-    },
-    {
-        id: 'ORD-8770',
-        table: 'Table S04',
-        server: 'Staff Le Minh',
-        status: 'Cancelled',
-        items: [
-            { name: 'Seafood Platter', qty: 1, price: 950000 },
-        ],
-        total: 950000,
-        createdAt: '2026-10-18 18:30',
-        completedAt: null,
-        paymentMethod: null,
-    },
-    {
-        id: 'ORD-8765',
-        table: 'Table M08',
-        server: 'Staff Tran Hoang',
-        status: 'Completed',
-        items: [
-            { name: 'Wagyu A5 Ribeye Flambé', qty: 1, price: 1200000 },
-            { name: 'Fresh Oysters (6pc)', qty: 2, price: 750000 },
-            { name: 'Champagne Rosé', qty: 1, price: 1500000 },
-        ],
-        total: 4200000,
-        createdAt: '2026-10-17 19:00',
-        completedAt: '2026-10-17 20:30',
-        paymentMethod: 'Cash',
-    },
-    {
-        id: 'ORD-8760',
-        table: 'Table V02',
-        server: 'Staff Le Minh',
-        status: 'Completed',
-        items: [
-            { name: 'Truffle Mushroom Risotto', qty: 2, price: 450000 },
-            { name: 'Wagyu Tartare', qty: 1, price: 890000 },
-        ],
-        total: 1790000,
-        createdAt: '2026-10-16 19:30',
-        completedAt: '2026-10-16 20:50',
-        paymentMethod: 'MoMo',
-    },
-];
+import { getOrders } from '../../api/orderApi';
 
 export default function OrderHistory() {
-    const [orders] = useState(INITIAL_ORDER_HISTORY);
+    const [orders, setOrders] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
     const [selectedOrder, setSelectedOrder] = useState(null);
     const [dateFilter, setDateFilter] = useState('All');
     const [statusFilter, setStatusFilter] = useState('All');
     const [searchQuery, setSearchQuery] = useState('');
+
+    useEffect(() => {
+        let active = true;
+        getOrders()
+            .then((items) => {
+                if (!active) return;
+                setOrders(items.map((order) => ({
+                    id: `ORD-${order.orderID ?? order.OrderID}`,
+                    table: (order.tableIDs ?? order.TableIDs ?? []).length
+                        ? `Table ${[...(order.tableIDs ?? order.TableIDs)].join(', ')}`
+                        : 'No table',
+                    server: `Employee ${order.employeeID ?? order.EmployeeID ?? '-'}`,
+                    status: order.status ?? order.Status ?? 'Pending',
+                    items: (order.items ?? order.Items ?? []).map((item) => ({
+                        name: item.itemName ?? item.ItemName ?? '',
+                        qty: Number(item.quantity ?? item.Quantity ?? 0),
+                        price: Number(item.unitPrice ?? item.UnitPrice ?? 0),
+                    })),
+                    total: Number(order.total ?? order.Total ?? 0),
+                    createdAt: order.orderTime ?? order.OrderTime ?? '',
+                    completedAt: order.status === 'Completed' ? (order.orderTime ?? order.OrderTime ?? '') : null,
+                    paymentMethod: null,
+                })));
+                setLoading(false);
+            })
+            .catch((loadError) => {
+                if (active) {
+                    setError(loadError.message);
+                    setLoading(false);
+                }
+            });
+        return () => { active = false; };
+    }, []);
 
     const filtered = orders.filter(o => {
         const matchStatus = statusFilter === 'All' || o.status === statusFilter;

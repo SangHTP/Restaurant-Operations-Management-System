@@ -28,6 +28,8 @@ public class Employee
 
     public int? DepartmentID { get; set; }
 
+    public bool IsActive { get; set; } = true;
+
     [ForeignKey("DepartmentID")]
     public Department? Department { get; set; }
 
