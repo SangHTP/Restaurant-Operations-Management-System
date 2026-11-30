@@ -52,9 +52,13 @@ export default function BillingPayment() {
             if (resPending.ok) {
                 const dataPending = await resPending.json();
                 setPendingOrders(dataPending);
-                if (dataPending.length > 0 && !selectedOrder) {
-                    setSelectedOrder(dataPending[0]);
-                }
+                setSelectedOrder((prev) => {
+                    if (prev) {
+                        const updated = dataPending.find((o) => o.orderID === prev.orderID);
+                        if (updated) return updated;
+                    }
+                    return dataPending.length > 0 ? dataPending[0] : null;
+                });
             }
 
             const resPaid = await fetch(API_BILL_URL);

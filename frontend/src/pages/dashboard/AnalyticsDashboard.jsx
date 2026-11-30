@@ -35,21 +35,27 @@ const formatDateTime = (isoString) => {
     });
 };
 
+const toLocalDateString = (date) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
 const getDateFilter = (rangeKey) => {
     const now = new Date();
-    const toDate = now.toISOString().slice(0, 10);
+    const toDate = toLocalDateString(now);
     let fromDate = toDate;
 
     if (rangeKey === 'ThisWeek') {
-        const past = new Date();
-        past.setDate(now.getDate() - 6);
-        fromDate = past.toISOString().slice(0, 10);
+        const past = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+        fromDate = toLocalDateString(past);
     } else if (rangeKey === 'ThisMonth') {
         const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-        fromDate = firstDay.toISOString().slice(0, 10);
+        fromDate = toLocalDateString(firstDay);
     } else if (rangeKey === 'ThisYear') {
         const firstDay = new Date(now.getFullYear(), 0, 1);
-        fromDate = firstDay.toISOString().slice(0, 10);
+        fromDate = toLocalDateString(firstDay);
     }
     return { fromDate, toDate };
 };

@@ -1,5 +1,4 @@
-﻿
-import { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getMenuItems } from '../../api/menuApi';
 import {
     createDailyInventory,
@@ -13,6 +12,16 @@ function getToday() {
         now.getFullYear(),
         String(now.getMonth() + 1).padStart(2, '0'),
         String(now.getDate()).padStart(2, '0'),
+    ].join('-');
+}
+
+function shiftDate(dateStr, deltaDays) {
+    const [year, month, day] = String(dateStr).slice(0, 10).split('-').map(Number);
+    const dt = new Date(year, month - 1, day + deltaDays);
+    return [
+        dt.getFullYear(),
+        String(dt.getMonth() + 1).padStart(2, '0'),
+        String(dt.getDate()).padStart(2, '0'),
     ].join('-');
 }
 
@@ -43,10 +52,20 @@ function formatDate(value) {
 }
 
 export default function DailyInventoryManagement() {
-    const [selectedDate, setSelectedDate] = useState(getToday());
+    const today = getToday();
+    const [selectedDate, setSelectedDate] = useState(today);
     const [inventories, setInventories] = useState([]);
     const [menuItems, setMenuItems] = useState([]);
+    const [recentQuantities, setRecentQuantities] = useState({});
+    const [loadingRecent, setLoadingRecent] = useState(false);
+
+    const [menuSearch, setMenuSearch] = useState('');
     const [search, setSearch] = useState('');
+
+    const [bulkQuantities, setBulkQuantities] = useState({});
+    const [selectedIds, setSelectedIds] = useState(() => new Set());
+    const selectedIdsRef = useRef(selectedIds);
+    selectedIdsRef.current = selectedIds;
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -55,32 +74,48 @@ export default function DailyInventoryManagement() {
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
 
-    const [form, setForm] = useState({
-        menuItemID: '',
-        initialQuantity: '50',
-    });
-
     const [editForm, setEditForm] = useState({
         initialQuantity: '0',
     });
 
-    const availableMenuItems = useMemo(() => {
-        const existingIds = new Set(
-            inventories.map(item => Number(getMenuItemId(item)))
-        );
+    const isPastDate = Boolean(selectedDate && selectedDate < today);
 
-        return menuItems.filter(item => {
+    const activeMenuItems = useMemo(() => {
+        return menuItems.filter((item) => {
             const id = Number(getMenuItemId(item));
             const isActive = item.isActive ?? item.IsActive ?? true;
-
-            return id > 0 && !existingIds.has(id) && isActive;
+            return id > 0 && isActive;
         });
-    }, [inventories, menuItems]);
+    }, [menuItems]);
+
+    const todayInventoryMap = useMemo(() => {
+        const map = new Map();
+        inventories.forEach((item) => {
+            map.set(Number(getMenuItemId(item)), item);
+        });
+        return map;
+    }, [inventories]);
+
+    const filteredMenuItems = useMemo(() => {
+        const keyword = menuSearch.trim().toLowerCase();
+        if (!keyword) return activeMenuItems;
+        return activeMenuItems.filter((item) => {
+            const name = getItemName(item).toLowerCase();
+            const id = String(getMenuItemId(item));
+            return name.includes(keyword) || id.includes(keyword);
+        });
+    }, [activeMenuItems, menuSearch]);
+
+    const unsetMenuItemIds = useMemo(() => {
+        return activeMenuItems
+            .map((item) => Number(getMenuItemId(item)))
+            .filter((id) => !todayInventoryMap.has(id));
+    }, [activeMenuItems, todayInventoryMap]);
 
     const filteredInventories = useMemo(() => {
         const keyword = search.trim().toLowerCase();
 
-        return inventories.filter(item => {
+        return inventories.filter((item) => {
             const name = getItemName(item).toLowerCase();
             const id = String(getInventoryId(item));
 
@@ -118,8 +153,97 @@ export default function DailyInventoryManagement() {
         }
     }, [selectedDate]);
 
+    // Fetch the most recent previously set quantity for each menu item (skip on past dates)
     useEffect(() => {
-        loadMenuItems().catch(err => {
+        if (!selectedDate || isPastDate || activeMenuItems.length === 0) {
+            setRecentQuantities({});
+            setLoadingRecent(false);
+            return;
+        }
+
+        let cancelled = false;
+        const targetIds = new Set(activeMenuItems.map((item) => Number(getMenuItemId(item))));
+
+        async function fetchRecent() {
+            setLoadingRecent(true);
+            const found = {};
+            const batchSize = 7;
+            const maxLookbackDays = 30;
+
+            try {
+                for (let start = 1; start <= maxLookbackDays; start += batchSize) {
+                    if (cancelled) return;
+
+                    const offsets = [];
+                    for (let d = start; d < start + batchSize && d <= maxLookbackDays; d += 1) {
+                        offsets.push(d);
+                    }
+
+                    const dates = offsets.map((offset) => shiftDate(selectedDate, -offset));
+                    const responses = await Promise.allSettled(
+                        dates.map((date) => getDailyInventories(date))
+                    );
+
+                    if (cancelled) return;
+
+                    responses.forEach((res, idx) => {
+                        if (res.status !== 'fulfilled' || !Array.isArray(res.value)) return;
+                        const pastDate = dates[idx];
+
+                        res.value.forEach((inv) => {
+                            const menuId = Number(getMenuItemId(inv));
+                            if (menuId > 0 && !found[menuId]) {
+                                found[menuId] = {
+                                    initialQuantity: getInitialQuantity(inv),
+                                    date: pastDate,
+                                };
+                            }
+                        });
+                    });
+
+                    const allFound = [...targetIds].every((id) => Boolean(found[id]));
+                    if (allFound) break;
+                }
+
+                if (!cancelled) {
+                    setRecentQuantities(found);
+                }
+            } finally {
+                if (!cancelled) {
+                    setLoadingRecent(false);
+                }
+            }
+        }
+
+        fetchRecent();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedDate, isPastDate, activeMenuItems]);
+
+    // Sync default / latest / selected date's quantities into the bulk editor (preserving unsaved edits)
+    useEffect(() => {
+        setBulkQuantities((prev) => {
+            const next = {};
+            activeMenuItems.forEach((item) => {
+                const id = Number(getMenuItemId(item));
+                if (selectedIdsRef.current.has(id) && prev[id] !== undefined) {
+                    next[id] = prev[id];
+                } else if (todayInventoryMap.has(id)) {
+                    next[id] = String(getInitialQuantity(todayInventoryMap.get(id)));
+                } else if (recentQuantities[id]) {
+                    next[id] = String(recentQuantities[id].initialQuantity);
+                } else {
+                    next[id] = '50';
+                }
+            });
+            return next;
+        });
+    }, [activeMenuItems, todayInventoryMap, recentQuantities]);
+
+    useEffect(() => {
+        loadMenuItems().catch((err) => {
             setError(err.message || 'Failed to load menu items.');
         });
     }, [loadMenuItems]);
@@ -133,71 +257,149 @@ export default function DailyInventoryManagement() {
         setNotice('');
     }
 
-    function resetForm() {
-        setForm({
-            menuItemID: '',
-            initialQuantity: '50',
+    function handleBulkQuantityChange(menuItemID, value) {
+        if (isPastDate) return;
+
+        setBulkQuantities((prev) => ({
+            ...prev,
+            [menuItemID]: value,
+        }));
+
+        // Automatically select the item when the user edits its quantity
+        setSelectedIds((prev) => {
+            if (prev.has(menuItemID)) return prev;
+            const next = new Set(prev);
+            next.add(menuItemID);
+            return next;
         });
-        setEditingId(null);
     }
 
-    async function handleCreate(event) {
+    function toggleSelectItem(menuItemID) {
+        if (isPastDate) return;
+
+        setSelectedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(menuItemID)) {
+                next.delete(menuItemID);
+            } else {
+                next.add(menuItemID);
+            }
+            return next;
+        });
+    }
+
+    function handleSelectUnset() {
+        if (isPastDate) return;
+        setSelectedIds(new Set(unsetMenuItemIds));
+        resetMessages();
+    }
+
+    function handleSelectAll() {
+        if (isPastDate) return;
+        setSelectedIds(
+            new Set(activeMenuItems.map((item) => Number(getMenuItemId(item))))
+        );
+        resetMessages();
+    }
+
+    function handleClearSelection() {
+        setSelectedIds(new Set());
+    }
+
+    async function handleBulkSave(event) {
         event.preventDefault();
         resetMessages();
 
-        const menuItemID = Number(form.menuItemID);
-        const initialQuantity = Number(form.initialQuantity);
-        // New inventory starts with all prepared portions available.
-        const remainingQuantity = initialQuantity;
-
-        if (!menuItemID) {
-            setError('Please select a menu item.');
+        if (isPastDate) {
+            setError('Cannot add or update food quantities for a past date.');
             return;
         }
 
-        if (
-            !Number.isInteger(initialQuantity) ||
-            initialQuantity < 0
-        ) {
-            setError('Quantity must be a non-negative integer.');
+        const targetIds = [...selectedIds];
+        if (targetIds.length === 0) {
+            setError('Please select at least one menu item to save.');
             return;
+        }
+
+        const operations = [];
+        for (const menuItemID of targetIds) {
+            const qty = Number(bulkQuantities[menuItemID]);
+            if (!Number.isInteger(qty) || qty < 0) {
+                const item = activeMenuItems.find(
+                    (m) => Number(getMenuItemId(m)) === menuItemID
+                );
+                setError(
+                    `Quantity for "${getItemName(item || {})}" must be a non-negative integer.`
+                );
+                return;
+            }
+            operations.push({ menuItemID, initialQuantity: qty });
         }
 
         setSaving(true);
 
         try {
-            await createDailyInventory({
-                menuItemID,
-                date: selectedDate,
-                initialQuantity,
-                remainingQuantity,
-            });
+            const results = await Promise.allSettled(
+                operations.map(({ menuItemID, initialQuantity }) => {
+                    const existing = todayInventoryMap.get(menuItemID);
+                    if (existing) {
+                        return updateDailyInventory(getInventoryId(existing), {
+                            initialQuantity,
+                        });
+                    }
+                    return createDailyInventory({
+                        menuItemID,
+                        date: selectedDate,
+                        initialQuantity,
+                        remainingQuantity: initialQuantity,
+                    });
+                })
+            );
 
-            setNotice('Food quantity added successfully.');
-            resetForm();
-            await loadInventories();
+            const failed = results.filter((r) => r.status === 'rejected');
+            const succeededCount = results.length - failed.length;
+
+            if (succeededCount > 0) {
+                setSelectedIds(new Set());
+                await loadInventories();
+            }
+
+            if (failed.length > 0) {
+                setError(
+                    `Saved ${succeededCount} item(s), but ${failed.length} item(s) failed: ${failed[0].reason?.message || 'Unknown error'}`
+                );
+            } else {
+                setNotice(
+                    `Saved food quantities for ${succeededCount} item(s) successfully.`
+                );
+            }
         } catch (err) {
-            setError(err.message || 'Failed to add food quantity.');
+            setError(err.message || 'Failed to save food quantities.');
         } finally {
             setSaving(false);
         }
     }
 
     function handleEdit(item) {
+        if (isPastDate) {
+            setError('Cannot edit food quantities for a past date.');
+            return;
+        }
+
         setEditingId(getInventoryId(item));
         setEditForm({
             initialQuantity: String(getInitialQuantity(item)),
         });
         resetMessages();
-
-        window.scrollTo({
-            top: 0,
-            behavior: 'smooth',
-        });
     }
 
     async function handleUpdate(id) {
         resetMessages();
+
+        if (isPastDate) {
+            setError('Cannot edit food quantities for a past date.');
+            return;
+        }
 
         const initialQuantity = Number(editForm.initialQuantity);
 
@@ -224,7 +426,7 @@ export default function DailyInventoryManagement() {
 
     return (
         <div className="mx-auto max-w-7xl space-y-6 px-2 py-4 sm:px-4">
-            {/* Header theo phong cách Manage Food Categories */}
+            {/* Header */}
             <section className="rounded-3xl border border-[#DCC8A8]/30 bg-[#081126] p-6 text-white shadow-xl sm:p-8">
                 <p className="text-xs font-black uppercase tracking-[0.25em] text-[#DCC8A8]">
                     Menu & Inventory
@@ -236,7 +438,7 @@ export default function DailyInventoryManagement() {
                             Daily Food Quantity
                         </h1>
                         <p className="mt-2 text-sm text-slate-300">
-                            Manage daily food preparation quantities.
+                            Manage daily food preparation quantities across your entire menu.
                         </p>
                     </div>
 
@@ -251,9 +453,10 @@ export default function DailyInventoryManagement() {
                             id="inventory-date"
                             type="date"
                             value={selectedDate}
-                            onChange={event => {
+                            onChange={(event) => {
                                 setSelectedDate(event.target.value);
                                 setEditingId(null);
+                                setSelectedIds(new Set());
                                 resetMessages();
                             }}
                             className="w-full rounded-xl border border-white/15 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-[#DCC8A8]"
@@ -294,95 +497,189 @@ export default function DailyInventoryManagement() {
                 </div>
             )}
 
-            {/* Form thêm món */}
+            {/* Bulk Add / Update Food Quantity across the entire active menu */}
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                         <h2 className="text-lg font-bold text-slate-900">
-                            Add Food Quantity
+                            Add / Update Food Quantity (Full Menu)
                         </h2>
                         <p className="mt-1 text-xs text-slate-500">
-                            Set the prepared quantity for {formatDate(selectedDate)}. Remaining stock starts at the same quantity.
+                            Adjust quantities for multiple items on {formatDate(selectedDate)} at once. Unset items automatically pre-fill from their most recent previous date.
                         </p>
                     </div>
 
                     <span className="rounded-xl bg-[#081126] px-3 py-2 text-xs font-black text-[#DCC8A8]">
-                        INVENTORY
+                        {isPastDate
+                            ? 'READ-ONLY (PAST DATE)'
+                            : loadingRecent
+                                ? 'LOADING HISTORY...'
+                                : `${activeMenuItems.length} MENU ITEMS`}
                     </span>
                 </div>
 
-                <form
-                    onSubmit={handleCreate}
-                    className="mt-5 grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-3"
-                >
-                    <div>
-                        <label
-                            htmlFor="menu-item"
-                            className="mb-2 block text-sm font-semibold text-slate-700"
-                        >
-                            Menu Item
-                        </label>
-                        <select
-                            id="menu-item"
-                            value={form.menuItemID}
-                            onChange={event => setForm({
-                                ...form,
-                                menuItemID: event.target.value,
-                            })}
-                            required
-                            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100"
-                        >
-                            <option value="">-- Select a menu item --</option>
-                            {availableMenuItems.map(item => (
-                                <option
-                                    key={getMenuItemId(item)}
-                                    value={getMenuItemId(item)}
-                                >
-                                    {getItemName(item)}
-                                </option>
-                            ))}
-                        </select>
+                {isPastDate && (
+                    <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                        View-only mode: {formatDate(selectedDate)} is in the past. You can only add or modify food quantities for today ({formatDate(today)}) or future dates.
                     </div>
-
-                    <div>
-                        <label
-                            htmlFor="initial-quantity"
-                            className="mb-2 block text-sm font-semibold text-slate-700"
-                        >
-                            Initial Quantity
-                        </label>
-                        <input
-                            id="initial-quantity"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={form.initialQuantity}
-                            onChange={event => setForm({
-                                ...form,
-                                initialQuantity: event.target.value,
-                            })}
-                            required
-                            className="w-full rounded-xl border border-slate-300 px-3 py-3 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100"
-                        />
-                    </div>
-
-                    <button
-                        type="submit"
-                        disabled={saving || !selectedDate}
-                        className="rounded-xl bg-[#081126] px-5 py-3 text-sm font-bold text-[#DCC8A8] transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                        {saving ? 'Saving...' : '+ Add Item'}
-                    </button>
-                </form>
-
-                {availableMenuItems.length === 0 && (
-                    <p className="mt-3 text-xs text-slate-500">
-                        No active menu items are available to register for this date, or the menu items have not loaded.
-                    </p>
                 )}
+
+                <form onSubmit={handleBulkSave} className="mt-5 space-y-4">
+                    {/* Bulk controls */}
+                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                        <input
+                            type="search"
+                            value={menuSearch}
+                            onChange={(event) => setMenuSearch(event.target.value)}
+                            placeholder="Filter menu items by name or ID..."
+                            className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 sm:max-w-xs"
+                        />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={handleSelectUnset}
+                                disabled={isPastDate || saving || unsetMenuItemIds.length === 0}
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                Select Unset ({unsetMenuItemIds.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleSelectAll}
+                                disabled={isPastDate || saving || activeMenuItems.length === 0}
+                                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                Select All
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleClearSelection}
+                                disabled={isPastDate || saving || selectedIds.size === 0}
+                                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                Clear
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={isPastDate || saving || !selectedDate || selectedIds.size === 0}
+                                className="rounded-xl bg-[#081126] px-4 py-2 text-xs font-bold text-[#DCC8A8] transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {saving ? 'Saving...' : `Save Selected (${selectedIds.size})`}
+                            </button>
+                        </div>
+                    </div>
+
+                    {activeMenuItems.length === 0 ? (
+                        <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                            No active menu items found.
+                        </p>
+                    ) : filteredMenuItems.length === 0 ? (
+                        <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                            No menu items match your search.
+                        </p>
+                    ) : (
+                        <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200">
+                            <table className="w-full min-w-[700px] text-left text-sm">
+                                <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 shadow-xs">
+                                    <tr>
+                                        <th className="w-12 px-4 py-3 text-center">Pick</th>
+                                        <th className="px-4 py-3">Menu Item</th>
+                                        <th className="px-4 py-3">Default Source</th>
+                                        <th className="w-40 px-4 py-3">Initial Quantity</th>
+                                        <th className="px-4 py-3">Date Status</th>
+                                    </tr>
+                                </thead>
+
+                                <tbody className="divide-y divide-slate-100">
+                                    {filteredMenuItems.map((item) => {
+                                        const menuId = Number(getMenuItemId(item));
+                                        const todayInv = todayInventoryMap.get(menuId);
+                                        const recent = recentQuantities[menuId];
+                                        const isSelected = selectedIds.has(menuId);
+                                        const qtyValue = bulkQuantities[menuId] ?? (isPastDate ? '0' : '50');
+
+                                        return (
+                                            <tr
+                                                key={menuId}
+                                                className={`transition ${isSelected ? 'bg-amber-50/50' : 'hover:bg-slate-50/70'}`}
+                                            >
+                                                <td className="px-4 py-3 text-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        aria-label={`Select ${getItemName(item)}`}
+                                                        checked={isSelected}
+                                                        disabled={isPastDate || saving}
+                                                        onChange={() => toggleSelectItem(menuId)}
+                                                        className="h-4 w-4 accent-[#081126] disabled:cursor-not-allowed disabled:opacity-50"
+                                                    />
+                                                </td>
+
+                                                <td className="px-4 py-3 font-semibold text-slate-900">
+                                                    <span>{getItemName(item)}</span>
+                                                    <span className="ml-2 font-mono text-xs font-normal text-slate-400">
+                                                        #{menuId}
+                                                    </span>
+                                                </td>
+
+                                                <td className="px-4 py-3 text-xs">
+                                                    {todayInv ? (
+                                                        <span className="rounded-md bg-emerald-50 px-2 py-1 font-semibold text-emerald-700">
+                                                            Current date ({getInitialQuantity(todayInv)})
+                                                        </span>
+                                                    ) : isPastDate ? (
+                                                        <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-500">
+                                                            Locked (past date)
+                                                        </span>
+                                                    ) : recent ? (
+                                                        <span className="rounded-md bg-amber-50 px-2 py-1 font-semibold text-amber-800">
+                                                            Latest: {recent.initialQuantity} ({formatDate(recent.date)})
+                                                        </span>
+                                                    ) : (
+                                                        <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-500">
+                                                            Default (no prior record)
+                                                        </span>
+                                                    )}
+                                                </td>
+
+                                                <td className="px-4 py-3">
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="1"
+                                                        disabled={isPastDate || saving}
+                                                        aria-label={`Quantity for ${getItemName(item)}`}
+                                                        value={todayInv || !isPastDate ? qtyValue : ''}
+                                                        placeholder={isPastDate ? '—' : undefined}
+                                                        onChange={(event) =>
+                                                            handleBulkQuantityChange(menuId, event.target.value)
+                                                        }
+                                                        className="w-28 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                                                    />
+                                                </td>
+
+                                                <td className="px-4 py-3 text-xs">
+                                                    {todayInv ? (
+                                                        <span className="font-semibold text-slate-700">
+                                                            Set · Remaining: {getRemainingQuantity(todayInv)}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-slate-400">
+                                                            Not set for {formatDate(selectedDate)}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </form>
             </section>
 
-            {/* Bảng danh sách */}
+            {/* Food Inventory List */}
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
                     <div>
@@ -409,7 +706,7 @@ export default function DailyInventoryManagement() {
                     <input
                         type="search"
                         value={search}
-                        onChange={event => setSearch(event.target.value)}
+                        onChange={(event) => setSearch(event.target.value)}
                         placeholder="Search by item name or inventory ID..."
                         className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 sm:max-w-sm"
                     />
@@ -433,7 +730,9 @@ export default function DailyInventoryManagement() {
                         </p>
                         <p className="mt-1 text-xs text-slate-500">
                             {inventories.length === 0
-                                ? 'Add a menu item using the form above.'
+                                ? isPastDate
+                                    ? 'No food quantities were recorded on this past date.'
+                                    : 'Select items and save quantities using the menu table above.'
                                 : 'Try a different search keyword.'}
                         </p>
                     </div>
@@ -453,11 +752,11 @@ export default function DailyInventoryManagement() {
                             </thead>
 
                             <tbody className="divide-y divide-slate-100">
-                                {filteredInventories.map(item => {
+                                {filteredInventories.map((item) => {
                                     const id = getInventoryId(item);
                                     const initial = getInitialQuantity(item);
                                     const remaining = getRemainingQuantity(item);
-                                    const isEditing = editingId === id;
+                                    const isEditing = !isPastDate && editingId === id;
                                     const lowStock =
                                         initial > 0 && remaining / initial <= 0.2;
 
@@ -486,10 +785,12 @@ export default function DailyInventoryManagement() {
                                                         min="0"
                                                         step="1"
                                                         value={editForm.initialQuantity}
-                                                        onChange={event => setEditForm({
-                                                            ...editForm,
-                                                            initialQuantity: event.target.value,
-                                                        })}
+                                                        onChange={(event) =>
+                                                            setEditForm({
+                                                                ...editForm,
+                                                                initialQuantity: event.target.value,
+                                                            })
+                                                        }
                                                         className="w-20 rounded-lg border border-slate-300 px-2 py-2 outline-none focus:border-amber-600"
                                                     />
                                                 ) : (
@@ -536,7 +837,11 @@ export default function DailyInventoryManagement() {
 
                                             <td className="px-5 py-4">
                                                 <div className="flex justify-end gap-2">
-                                                    {isEditing ? (
+                                                    {isPastDate ? (
+                                                        <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-400">
+                                                            Locked
+                                                        </span>
+                                                    ) : isEditing ? (
                                                         <>
                                                             <button
                                                                 type="button"
@@ -574,7 +879,6 @@ export default function DailyInventoryManagement() {
                         </table>
                     </div>
                 )}
-
             </section>
         </div>
     );

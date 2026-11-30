@@ -58,3 +58,9 @@ export function updateOrderStatus(id, status) {
         body: JSON.stringify({ status }),
     });
 }
+
+export function cancelOrderItem(orderDetailId) {
+    return request(`/orders/items/${orderDetailId}/cancel`, {
+        method: 'PUT',
+    });
+}

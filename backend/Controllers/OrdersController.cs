@@ -81,6 +81,7 @@ public class OrdersController : ControllerBase
                     .ToList(),
 
                 Total = o.OrderDetails
+                    .Where(d => d.Status != "Cancelled")
                     .Sum(d => d.Quantity * d.UnitPrice)
             })
             .ToListAsync();
@@ -122,6 +123,7 @@ public class OrdersController : ControllerBase
                     .ToList(),
 
                 Total = o.OrderDetails
+                    .Where(d => d.Status != "Cancelled")
                     .Sum(d => d.Quantity * d.UnitPrice)
             })
             .FirstOrDefaultAsync();
@@ -138,9 +140,6 @@ public class OrdersController : ControllerBase
     }
 
     // POST: api/orders
-    // One request = one table.
-    // If the table already has a Serving order, append new details.
-    // Otherwise, create a new order.
     [HttpPost]
     public async Task<ActionResult<OrderListDto>> CreateOrder(
         CreateOrderRequest request)
@@ -153,7 +152,6 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // This implementation supports exactly one table per request.
         if (request.TableIDs == null || request.TableIDs.Count != 1)
         {
             return BadRequest(new
@@ -172,7 +170,6 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Check employee.
         var employeeExists = await _db.Database
             .SqlQuery<int>(
                 $"SELECT COUNT(*) AS [Value] FROM Employees WHERE EmployeeID = {request.EmployeeID}")
@@ -186,7 +183,6 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Check table.
         var tableExists = await _db.Database
             .SqlQuery<int>(
                 $"SELECT COUNT(*) AS [Value] FROM Tables WHERE TableID = {tableId}")
@@ -200,7 +196,6 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Validate menu items.
         var itemIds = request.Items
             .Select(i => i.MenuItemID)
             .Distinct()
@@ -223,14 +218,10 @@ public class OrdersController : ControllerBase
 
         try
         {
-            // Acquire a SQL Server application lock for this table.
-            // Different tables can still create orders independently.
             var lockResource = $"Order_Table_{tableId}";
-
             var connection = _db.Database.GetDbConnection();
 
             await using var command = connection.CreateCommand();
-
             command.Transaction = transaction.GetDbTransaction();
             command.CommandText = """
                 DECLARE @result int;
@@ -250,7 +241,6 @@ public class OrdersController : ControllerBase
             command.Parameters.Add(parameter);
 
             var lockResultValue = await command.ExecuteScalarAsync();
-
             var lockResult = Convert.ToInt32(lockResultValue);
 
             if (lockResult < 0)
@@ -259,7 +249,6 @@ public class OrdersController : ControllerBase
                     $"Could not acquire table lock. sp_getapplock returned {lockResult}.");
             }
 
-            // Find the active order belonging to this table.
             var order = await _db.Orders
                 .Where(o =>
                     o.Status == "Serving" &&
@@ -276,30 +265,21 @@ public class OrdersController : ControllerBase
 
             if (order == null)
             {
-                // No active order: create a new one.
                 order = new Order
                 {
                     EmployeeID = request.EmployeeID,
                     OrderTime = now,
                     Status = "Serving",
-
                     OrderTables = new List<OrderTable>
                     {
-                        new OrderTable
-                        {
-                            TableID = tableId
-                        }
+                        new OrderTable { TableID = tableId }
                     },
-
                     OrderDetails = new List<OrderDetail>()
                 };
 
                 _db.Orders.Add(order);
             }
 
-            // Append only new details.
-            // Never delete or recreate existing details because
-            // TRG_Deduct_Inventory may deduct inventory again.
             foreach (var item in request.Items)
             {
                 var newDetail = new OrderDetail
@@ -307,11 +287,9 @@ public class OrdersController : ControllerBase
                     MenuItemID = item.MenuItemID,
                     Quantity = item.Quantity,
                     UnitPrice = menuItems[item.MenuItemID].Price,
-
                     Note = string.IsNullOrWhiteSpace(item.Note)
                         ? null
                         : item.Note.Trim(),
-
                     Status = "Pending",
                     OrderTime = now
                 };
@@ -320,39 +298,33 @@ public class OrdersController : ControllerBase
             }
 
             await _db.SaveChangesAsync();
-
             await transaction.CommitAsync();
 
-            // Build the updated order response.
             var result = new OrderListDto
             {
                 OrderID = order.OrderID,
                 EmployeeID = order.EmployeeID,
                 OrderTime = order.OrderTime,
                 Status = order.Status,
-
                 TableIDs = order.OrderTables
                     .Select(t => t.TableID)
                     .ToList(),
-
                 Items = order.OrderDetails
                     .Select(d => new OrderDetailDto
                     {
                         OrderDetailID = d.OrderDetailID,
                         MenuItemID = d.MenuItemID,
-
                         ItemName = d.MenuItem == null
                             ? menuItems.GetValueOrDefault(d.MenuItemID)?.ItemName ?? ""
                             : d.MenuItem.ItemName,
-
                         Quantity = d.Quantity,
                         UnitPrice = d.UnitPrice,
                         Note = d.Note,
                         Status = d.Status
                     })
                     .ToList(),
-
                 Total = order.OrderDetails
+                    .Where(d => d.Status != "Cancelled")
                     .Sum(d => d.Quantity * d.UnitPrice)
             };
 
@@ -364,7 +336,6 @@ public class OrdersController : ControllerBase
                     result);
             }
 
-            // Existing order was updated, not newly created.
             return Ok(result);
         }
         catch (DbUpdateException ex)
@@ -409,11 +380,129 @@ public class OrdersController : ControllerBase
             });
         }
 
-        // Update status only. Do not recreate order details.
         order.Status = request.Status;
-
         await _db.SaveChangesAsync();
 
         return NoContent();
+    }
+
+    // PUT: api/orders/items/5/cancel
+    // Chỉ cho phép hủy món khi Status == "Pending" (chưa được bếp làm)
+    [HttpPut("items/{orderDetailId:int}/cancel")]
+    public async Task<IActionResult> CancelOrderItem(int orderDetailId)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        try
+        {
+            var detail = await _db.OrderDetails
+                .Include(d => d.Order)
+                    .ThenInclude(o => o!.OrderDetails)
+                .Include(d => d.Order)
+                    .ThenInclude(o => o!.OrderTables)
+                .FirstOrDefaultAsync(d => d.OrderDetailID == orderDetailId);
+
+            if (detail == null)
+            {
+                return NotFound(new
+                {
+                    message = $"Order item #{orderDetailId} was not found."
+                });
+            }
+
+            if (detail.Order != null &&
+                (detail.Order.Status == "Completed" || detail.Order.Status == "Cancelled"))
+            {
+                return BadRequest(new
+                {
+                    message = $"Cannot cancel items in a {detail.Order.Status} order."
+                });
+            }
+
+            if (detail.Status == "Cancelled")
+            {
+                return BadRequest(new
+                {
+                    message = "This item has already been cancelled."
+                });
+            }
+
+            if (detail.Status != "Pending")
+            {
+                return BadRequest(new
+                {
+                    message = $"Cannot cancel this item because its status is already '{detail.Status}'."
+                });
+            }
+
+            detail.Status = "Cancelled";
+
+            // Hoàn lại tồn kho DailyInventories cho ngày gọi món
+            DateTime? rawOrderTime = detail.OrderTime;
+            var detailDate = (rawOrderTime ?? DateTime.Today).Date;
+
+            var inventory = await _db.DailyInventories
+                .FirstOrDefaultAsync(x =>
+                    x.MenuItemID == detail.MenuItemID &&
+                    x.Date == detailDate);
+
+            if (inventory != null)
+            {
+                inventory.RemainingQuantity += detail.Quantity;
+                if (inventory.RemainingQuantity > inventory.InitialQuantity)
+                {
+                    inventory.RemainingQuantity = inventory.InitialQuantity;
+                }
+            }
+
+            // Nếu không còn món nào chưa hủy -> Hủy luôn Order và giải phóng bàn
+            bool orderCancelled = false;
+            var order = detail.Order;
+
+            if (order != null)
+            {
+                bool hasActiveItems = order.OrderDetails.Any(d => d.Status != "Cancelled");
+
+                if (!hasActiveItems)
+                {
+                    order.Status = "Cancelled";
+                    orderCancelled = true;
+
+                    var tableIds = order.OrderTables.Select(ot => ot.TableID).ToList();
+                    foreach (var tid in tableIds)
+                    {
+                        bool hasOtherActiveOrder = await _db.Orders.AnyAsync(o =>
+                            o.OrderID != order.OrderID &&
+                            (o.Status == "Serving" || o.Status == "Pending") &&
+                            o.OrderTables.Any(ot => ot.TableID == tid));
+
+                        if (!hasOtherActiveOrder)
+                        {
+                            await _db.Database.ExecuteSqlInterpolatedAsync(
+                                $"UPDATE dbo.Tables SET Status = 'Available' WHERE TableID = {tid}");
+                        }
+                    }
+                }
+            }
+
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = orderCancelled
+                    ? "Last item cancelled. Order has been cancelled and the table is now Available."
+                    : "Item cancelled successfully.",
+                orderDetailID = detail.OrderDetailID,
+                orderID = detail.OrderID,
+                status = detail.Status,
+                orderCancelled
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 }

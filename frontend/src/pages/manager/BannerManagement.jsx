@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { X } from 'lucide-react';
-import { bannerApi } from '../../api/contentApi';
+import { ImagePlus, X } from 'lucide-react';
+import { bannerApi, newsApi } from '../../api/contentApi';
 import { useConfirm } from '../../context/ConfirmContext';
+
+const API_BASE = import.meta.env.VITE_API_URL || '';
+const API_ORIGIN = API_BASE.replace(/\/api\/?$/, '');
+
+function resolveImageUrl(url) {
+    if (!url) return '';
+    if (/^(https?:|data:|blob:)/i.test(url)) return url;
+    const normalizedPath = url.startsWith('/') ? url : `/${url}`;
+    return API_ORIGIN ? `${API_ORIGIN}${normalizedPath}` : normalizedPath;
+}
 
 const emptyBanner = {
     title: '',
@@ -12,14 +22,17 @@ const emptyBanner = {
     isActive: true,
 };
 
-const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100';
+const inputClass =
+    'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100';
 
 export default function BannerManagement() {
     const confirm = useConfirm();
     const [banners, setBanners] = useState([]);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [uploadingImage, setUploadingImage] = useState(false);
     const [error, setError] = useState('');
+    const [formError, setFormError] = useState('');
     const [editing, setEditing] = useState(null);
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [form, setForm] = useState(emptyBanner);
@@ -43,8 +56,8 @@ export default function BannerManagement() {
     const openCreate = () => {
         setEditing(null);
         setForm(emptyBanner);
+        setFormError('');
         setIsFormOpen(true);
-        setError('');
     };
 
     const openEdit = (banner) => {
@@ -57,19 +70,54 @@ export default function BannerManagement() {
             displayOrder: banner.displayOrder ?? 0,
             isActive: banner.isActive,
         });
+        setFormError('');
         setIsFormOpen(true);
-        setError('');
+    };
+
+    const handleImageUpload = async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+
+        const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+        if (!allowedTypes.includes(file.type)) {
+            setFormError('Only JPG, PNG, WEBP, or GIF files are allowed.');
+            return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+            setFormError('Image size must not exceed 5 MB.');
+            return;
+        }
+
+        setUploadingImage(true);
+        setFormError('');
+        try {
+            const uploader = bannerApi.uploadImage || newsApi.uploadImage;
+            const { url } = await uploader(file);
+            if (!url) throw new Error('Server did not return an image URL.');
+            setForm((current) => ({ ...current, imageUrl: url }));
+        } catch (err) {
+            setFormError(`Unable to upload banner image: ${err.message}`);
+        } finally {
+            setUploadingImage(false);
+        }
     };
 
     const handleSubmit = async (event) => {
         event.preventDefault();
+        setFormError('');
+
+        if (!form.imageUrl) {
+            setFormError('Please upload a banner image from your computer.');
+            return;
+        }
+
         setSaving(true);
-        setError('');
         const payload = {
             ...form,
             displayOrder: Number(form.displayOrder),
             subtitle: form.subtitle || null,
-            imageUrl: form.imageUrl || null,
+            imageUrl: form.imageUrl,
             linkUrl: form.linkUrl || null,
         };
         try {
@@ -78,7 +126,7 @@ export default function BannerManagement() {
             setIsFormOpen(false);
             await loadBanners();
         } catch (err) {
-            setError(`Unable to save banner: ${err.message}`);
+            setFormError(`Unable to save banner: ${err.message}`);
         } finally {
             setSaving(false);
         }
@@ -127,7 +175,11 @@ export default function BannerManagement() {
                     {banners.map((banner) => (
                         <article key={banner.bannerID} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                             {banner.imageUrl ? (
-                                <img src={banner.imageUrl} alt={banner.title} className="h-44 w-full bg-slate-100 object-cover" />
+                                <img
+                                    src={resolveImageUrl(banner.imageUrl)}
+                                    alt={banner.title}
+                                    className="h-44 w-full bg-slate-100 object-cover"
+                                />
                             ) : (
                                 <div className="flex h-44 items-center justify-center bg-slate-100 text-sm text-slate-400">No image available</div>
                             )}
@@ -162,17 +214,55 @@ export default function BannerManagement() {
                             <h2 id="banner-form-title" className="font-serif text-xl font-bold text-slate-900">{editing ? 'Edit Banner' : 'Create Banner'}</h2>
                             <button type="button" onClick={() => setIsFormOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Close"><X size={18} /></button>
                         </div>
-                        {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+                        {formError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{formError}</div>}
                         <label className="block space-y-1 text-sm font-semibold text-slate-700">Title *
                             <input required maxLength={200} className={inputClass} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
                         </label>
                         <label className="block space-y-1 text-sm font-semibold text-slate-700">Subtitle
                             <textarea maxLength={500} rows={2} className={inputClass} value={form.subtitle} onChange={(e) => setForm({ ...form, subtitle: e.target.value })} />
                         </label>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-700">Image URL
-                            <input type="url" maxLength={500} className={inputClass} value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} placeholder="https://..." />
-                        </label>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-700">Link URL
+
+                        <div className="space-y-2">
+                            <p className="text-sm font-semibold text-slate-700">Banner Image *</p>
+                            {form.imageUrl && (
+                                <div className="relative inline-block">
+                                    <img
+                                        src={resolveImageUrl(form.imageUrl)}
+                                        alt="Banner preview"
+                                        className="h-32 w-60 rounded-lg border border-slate-200 bg-slate-100 object-cover"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setForm({ ...form, imageUrl: '' })}
+                                        className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full bg-rose-500 text-white shadow hover:bg-rose-600"
+                                        title="Remove image"
+                                    >
+                                        <X size={12} />
+                                    </button>
+                                </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-3">
+                                <label
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 ${uploadingImage ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-slate-50'
+                                        }`}
+                                >
+                                    <ImagePlus size={15} />
+                                    {uploadingImage ? 'Uploading...' : form.imageUrl ? 'Change image' : 'Upload from computer'}
+                                    <input
+                                        type="file"
+                                        accept="image/jpeg,image/png,image/webp,image/gif"
+                                        className="sr-only"
+                                        disabled={uploadingImage || saving}
+                                        onChange={handleImageUpload}
+                                    />
+                                </label>
+                                <span className="text-xs text-slate-500">
+                                    Upload required · JPG, PNG, WEBP, or GIF (up to 5 MB)
+                                </span>
+                            </div>
+                        </div>
+
+                        <label className="block space-y-1 text-sm font-semibold text-slate-700">Link URL (destination when clicking the banner)
                             <input type="url" maxLength={255} className={inputClass} value={form.linkUrl} onChange={(e) => setForm({ ...form, linkUrl: e.target.value })} placeholder="https://..." />
                         </label>
                         <div className="grid gap-4 sm:grid-cols-2">
@@ -186,7 +276,9 @@ export default function BannerManagement() {
                         </div>
                         <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
                             <button type="button" onClick={() => setIsFormOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
-                            <button disabled={saving} className="rounded-xl bg-[#081126] px-5 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving...' : 'Save Banner'}</button>
+                            <button disabled={saving || uploadingImage} className="rounded-xl bg-[#081126] px-5 py-2 text-sm font-bold text-white disabled:opacity-50">
+                                {saving ? 'Saving...' : uploadingImage ? 'Uploading image...' : 'Save Banner'}
+                            </button>
                         </div>
                     </form>
                 </div>

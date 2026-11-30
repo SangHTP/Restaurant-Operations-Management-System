@@ -1,5 +1,3 @@
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { useEffect } from 'react';
 import { useEffect } from 'react';
 import { Outlet, Link, NavLink , useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -68,18 +66,6 @@ const MENU_SECTIONS = [
 ];
 
 export default function DashboardLayout() {
-    const location = useLocation();
-    const navigate = useNavigate();
-    const { currentUser, authReady, logout } = useAuth();
-    const confirm = useConfirm();
-
-    useEffect(() => {
-        if (authReady && !currentUser) navigate('/login', { replace: true });
-    }, [authReady, currentUser, navigate]);
-
-    if (!authReady || !currentUser) {
-        return <div className="min-h-screen flex items-center justify-center text-slate-600">Checking your session...</div>;
-    }
     const { currentUser, logout } = useAuth();
     const userRole = (currentUser?.role || currentUser?.roleName || '').trim().toLowerCase();
     const navigate = useNavigate();
