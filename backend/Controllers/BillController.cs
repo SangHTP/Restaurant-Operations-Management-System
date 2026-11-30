@@ -16,15 +16,17 @@ namespace backend.Controllers
         {
             _context = context;
         }
+
         [HttpGet("pending-orders")]
         public async Task<IActionResult> GetPendingOrders()
         {
-            // Lấy tất cả các đơn CHƯA HOÀN TẤT và CHƯA BỊ HỦY
+            // Lấy tất cả các đơn CHƯA HOÀN TẤT, CHƯA BỊ HỦY và CHƯA CÓ BILL
             var orders = await (from o in _context.Set<Order>()
                                 where o.Status != "Completed"
                                    && o.Status != "Cancelled"
                                    && o.Status != "Đã hoàn thành"
                                    && o.Status != "Đã hủy"
+                                   && !_context.Bills.Any(b => b.OrderID == o.OrderID)
                                 join ot in _context.Set<OrderTable>() on o.OrderID equals ot.OrderID into ots
                                 from ot in ots.DefaultIfEmpty()
                                 join t in _context.Set<Table>() on ot.TableID equals t.TableID into ts
@@ -38,6 +40,7 @@ namespace backend.Controllers
                                     TableName = t != null ? t.TableName : "Bàn #" + (ot != null ? ot.TableID.ToString() : "Mang về"),
                                     Items = (from od in _context.Set<OrderDetail>()
                                              where od.OrderID == o.OrderID
+                                                && od.Status != "Cancelled" // <-- Lọc bỏ món đã hủy
                                              join m in _context.Set<MenuItem>() on od.MenuItemID equals m.MenuItemID into ms
                                              from m in ms.DefaultIfEmpty()
                                              select new
@@ -49,18 +52,22 @@ namespace backend.Controllers
                                              }).ToList()
                                 }).ToListAsync();
 
-            var result = orders.Select(o => new
-            {
-                o.OrderID,
-                o.OrderTime,
-                o.Status,
-                o.TableName,
-                Items = o.Items,
-                SubTotal = o.Items.Sum(i => i.Total)
-            });
+            // Chỉ giữ các đơn còn ít nhất 1 món chưa hủy
+            var result = orders
+                .Where(o => o.Items.Any())
+                .Select(o => new
+                {
+                    o.OrderID,
+                    o.OrderTime,
+                    o.Status,
+                    o.TableName,
+                    Items = o.Items,
+                    SubTotal = o.Items.Sum(i => i.Total)
+                });
 
             return Ok(result);
         }
+
         [HttpGet]
         public async Task<IActionResult> GetAllBills()
         {
@@ -82,6 +89,7 @@ namespace backend.Controllers
 
             return Ok(bills);
         }
+
         [HttpGet("{id}")]
         public async Task<IActionResult> GetBillDetail(int id)
         {
@@ -91,19 +99,18 @@ namespace backend.Controllers
 
             if (bill == null) return NotFound(new { message = "Không tìm thấy hóa đơn!" });
 
-            // Lấy thông tin bàn qua OrderTables.
             var tableName = await (from ot in _context.Set<OrderTable>()
                                    where ot.OrderID == bill.OrderID
                                    join t in _context.Set<Table>() on ot.TableID equals t.TableID
                                    select t.TableName).FirstOrDefaultAsync() ?? "Mang về / Bàn trống";
 
-            // Lấy tên nhân viên thu ngân.
             var employee = await _context.Set<Employee>().FindAsync(bill.CreatedBy);
             string cashierName = employee != null ? employee.FullName : "Thu ngân quầy";
 
-            // Lấy danh sách từng món ăn của đơn hàng.
+            // Chỉ lấy những món KHÔNG bị Cancelled
             var items = await (from od in _context.Set<OrderDetail>()
                                where od.OrderID == bill.OrderID
+                                  && od.Status != "Cancelled" // <-- Lọc bỏ món đã hủy
                                join m in _context.Set<MenuItem>() on od.MenuItemID equals m.MenuItemID
                                select new
                                {
@@ -135,6 +142,7 @@ namespace backend.Controllers
                 Items = items
             });
         }
+
         [HttpPost]
         public async Task<IActionResult> CreateBill([FromBody] CreateBillDto dto)
         {
@@ -148,11 +156,26 @@ namespace backend.Controllers
                 });
             }
 
+            var order = await _context.Set<Order>().FindAsync(dto.OrderID);
+            if (order == null)
+                return NotFound(new { message = "Không tìm thấy đơn hàng!" });
+
+            if (order.Status == "Cancelled" || order.Status == "Đã hủy")
+                return BadRequest(new { message = "Đơn hàng đã bị hủy, không thể thanh toán!" });
+
+            if (order.Status == "Completed" || order.Status == "Đã hoàn thành")
+                return BadRequest(new { message = "Đơn hàng này đã hoàn tất!" });
+
             var billExists = await _context.Bills.AnyAsync(b => b.OrderID == dto.OrderID);
             if (billExists) return BadRequest(new { message = "Đơn hàng này đã được thanh toán!" });
 
-            var items = await _context.Set<OrderDetail>().Where(od => od.OrderID == dto.OrderID).ToListAsync();
-            if (!items.Any()) return BadRequest(new { message = "Đơn hàng không có món nào để thanh toán!" });
+            // Chỉ tính tiền các món chưa bị hủy
+            var items = await _context.Set<OrderDetail>()
+                .Where(od => od.OrderID == dto.OrderID && od.Status != "Cancelled") // <-- Lọc bỏ món đã hủy
+                .ToListAsync();
+
+            if (!items.Any())
+                return BadRequest(new { message = "Đơn hàng không còn món nào hợp lệ để thanh toán!" });
 
             decimal subTotal = items.Sum(i => i.Quantity * i.UnitPrice);
             decimal discountAmount = 0;
@@ -180,7 +203,7 @@ namespace backend.Controllers
                 if (discountAmount > subTotal) discountAmount = subTotal;
 
                 promo.Count -= 1;
-                if (promo.Count <= 0) promo.IsActive = false; 
+                if (promo.Count <= 0) promo.IsActive = false;
             }
 
             decimal taxableAmount = subTotal - discountAmount;
@@ -200,12 +223,7 @@ namespace backend.Controllers
             };
 
             _context.Bills.Add(bill);
-
-            var order = await _context.Set<Order>().FindAsync(dto.OrderID);
-            if (order != null)
-            {
-                order.Status = "Completed";
-            }
+            order.Status = "Completed";
 
             await _context.SaveChangesAsync();
 

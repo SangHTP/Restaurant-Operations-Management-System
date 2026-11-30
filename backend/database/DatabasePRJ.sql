@@ -5,7 +5,7 @@ USE [RestaurantDB_Final];
 GO
 
 -- ============================================================
--- 1. Bảng Khu vực (Areas)
+-- 1. Bảng Khu vực (Areas) - Có IsDeleted (Soft Delete)
 -- ============================================================
 CREATE TABLE [dbo].[Areas](
 	[AreaID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -35,7 +35,7 @@ CREATE TABLE [dbo].[Departments](
 GO
 
 -- ============================================================
--- 4. Bảng Khuyến mãi (Promotions)
+-- 4. Bảng Khuyến mãi (Promotions) - Đã thêm cột Count
 -- ============================================================
 CREATE TABLE [dbo].[Promotions](
 	[PromotionID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -44,7 +44,7 @@ CREATE TABLE [dbo].[Promotions](
 	[DiscountType] [varchar](20) NOT NULL CHECK (DiscountType IN ('Amount', 'Percent')),
 	[DiscountValue] [decimal](18, 0) NOT NULL,
 	[MinOrderValue] [decimal](18, 0) DEFAULT ((0)),
-	[Count] [int] DEFAULT ((0)), -- Số lượt dùng / số lượng mã phát hành
+	[Count] [int] DEFAULT ((0)),
 	[StartDate] [datetime] NOT NULL,
 	[EndDate] [datetime] NOT NULL,
 	[IsActive] [bit] DEFAULT ((1))
@@ -52,7 +52,7 @@ CREATE TABLE [dbo].[Promotions](
 GO
 
 -- ============================================================
--- 5. Bảng Vai trò (Roles)
+-- 5. Bảng Vai trò hệ thống (Roles)
 -- ============================================================
 CREATE TABLE [dbo].[Roles](
 	[RoleID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -73,10 +73,25 @@ CREATE TABLE [dbo].[Shifts](
 GO
 
 -- ============================================================
--- 7. Bảng Khách hàng (Customers)
+-- 7. Bảng Tài khoản xác thực chung (Accounts)
+-- Tạo trước để Employees và Customers cùng liên kết
+-- ============================================================
+CREATE TABLE [dbo].[Accounts](
+	[AccountID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
+	[Username] [varchar](50) NOT NULL UNIQUE,
+	[PasswordHash] [varchar](255) NOT NULL,
+	[AccountType] [varchar](20) NOT NULL DEFAULT ('Employee') CHECK (AccountType IN ('Employee', 'Customer')),
+	[IsActive] [bit] NOT NULL DEFAULT ((1)),
+	[CreatedAt] [datetime] DEFAULT (getdate())
+);
+GO
+
+-- ============================================================
+-- 8. Bảng Khách hàng (Customers) - Liên kết AccountID
 -- ============================================================
 CREATE TABLE [dbo].[Customers](
 	[CustomerID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
+	[AccountID] [int] NULL UNIQUE FOREIGN KEY REFERENCES [dbo].[Accounts]([AccountID]) ON DELETE SET NULL,
 	[FullName] [nvarchar](100) NOT NULL,
 	[Phone] [varchar](15) NOT NULL UNIQUE,
 	[Email] [varchar](100) NULL UNIQUE,
@@ -86,60 +101,32 @@ CREATE TABLE [dbo].[Customers](
 GO
 
 -- ============================================================
--- 8. Bảng Bàn ăn (Tables)
+-- 9. Bảng Nhân viên (Employees) - Đã lưu AccountID
+-- ============================================================
+CREATE TABLE [dbo].[Employees](
+    [EmployeeID]   [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    [AccountID]    [int] NULL UNIQUE FOREIGN KEY REFERENCES [dbo].[Accounts]([AccountID]) ON DELETE SET NULL,
+    [RoleID]       [int] NOT NULL FOREIGN KEY REFERENCES [dbo].[Roles]([RoleID]),
+    [DepartmentID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Departments]([DepartmentID]),
+    [FullName]     [nvarchar](100) NOT NULL,
+    [Phone]        [varchar](15) NOT NULL UNIQUE,
+    [Email]        [varchar](100) NULL UNIQUE,
+    [Position]     [nvarchar](100) NULL,
+    [IsActive]     [bit] NOT NULL DEFAULT ((1)),
+    [CreatedAt]    [datetime] NULL DEFAULT (getdate())
+);
+GO
+
+-- ============================================================
+-- 10. Bảng Bàn ăn (Tables) - Status Tiếng Anh & IsDeleted
 -- ============================================================
 CREATE TABLE [dbo].[Tables](
 	[TableID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
 	[AreaID] [int] NOT NULL FOREIGN KEY REFERENCES [dbo].[Areas] ([AreaID]),
 	[TableName] [nvarchar](50) NOT NULL,
 	[Capacity] [int] NOT NULL CHECK ([Capacity] > (0)),
-	[Status] [nvarchar](50) DEFAULT (N'Trống'),
+	[Status] [nvarchar](50) DEFAULT ('Available') CHECK ([Status] IN ('Available', 'Occupied', 'Reserved', 'Merged')),
 	[IsDeleted] [bit] NOT NULL DEFAULT ((0))
-);
-GO
-
--- ============================================================
--- 9. Bảng Nhân viên (Employees)
--- ============================================================
-CREATE TABLE dbo.Employees (
-    EmployeeID   int IDENTITY(1,1) NOT NULL,
-    RoleID       int NOT NULL,
-    FullName     nvarchar(100) NOT NULL,
-    Phone        varchar(15) NOT NULL,
-    Email        varchar(100) NULL,
-    CreatedAt    datetime NULL
-        CONSTRAINT DF_Employees_CreatedAt DEFAULT (GETDATE()),
-    DepartmentID int NULL,
-    IsActive     bit NOT NULL
-        CONSTRAINT DF_Employees_IsActive DEFAULT (1),
-    Position     nvarchar(100) NULL,
-
-    CONSTRAINT PK_Employees
-        PRIMARY KEY (EmployeeID),
-
-    CONSTRAINT UQ_Employees_Phone
-        UNIQUE (Phone),
-
-    CONSTRAINT UQ_Employees_Email
-        UNIQUE (Email),
-
-    CONSTRAINT FK_Employees_Roles
-        FOREIGN KEY (RoleID) REFERENCES dbo.Roles(RoleID),
-
-    CONSTRAINT FK_Employees_Departments
-        FOREIGN KEY (DepartmentID) REFERENCES dbo.Departments(DepartmentID)
-);
-GO
-
--- ============================================================
--- 10. Bảng Tài khoản đăng nhập (Accounts)
--- ============================================================
-CREATE TABLE [dbo].[Accounts](
-	[AccountID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
-	[EmployeeID] [int] NOT NULL UNIQUE FOREIGN KEY REFERENCES [dbo].[Employees] ([EmployeeID]),
-	[Username] [varchar](50) NOT NULL UNIQUE,
-	[PasswordHash] [varchar](255) NOT NULL,
-	[IsActive] [bit] DEFAULT ((1))
 );
 GO
 
@@ -184,7 +171,7 @@ CREATE TABLE [dbo].[MenuItems](
 GO
 
 -- ============================================================
--- 14. Bảng Tồn kho hàng ngày theo món (DailyInventories)
+-- 14. Bảng Tồn kho theo ngày (DailyInventories)
 -- ============================================================
 CREATE TABLE [dbo].[DailyInventories](
 	[InventoryID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -197,18 +184,43 @@ CREATE TABLE [dbo].[DailyInventories](
 GO
 
 -- ============================================================
--- 15. Bảng Hóa đơn gọi món / Đơn hàng (Orders)
+-- 15. Bảng Đặt bàn trước (Reservations) - Status Tiếng Anh
+-- Tạo trước Orders để đơn hàng có thể tham chiếu
 -- ============================================================
-CREATE TABLE [dbo].[Orders](
-	[OrderID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
+CREATE TABLE [dbo].[Reservations](
+	[ReservationID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
+	[TableID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Tables] ([TableID]),
 	[EmployeeID] [int] NOT NULL FOREIGN KEY REFERENCES [dbo].[Employees] ([EmployeeID]),
-	[OrderTime] [datetime] DEFAULT (getdate()),
-	[Status] [nvarchar](50) DEFAULT (N'Đang phục vụ') CHECK ([Status] IN (N'Đã hủy', N'Đã hoàn thành', N'Chờ thanh toán', N'Đang phục vụ'))
+	[CustomerID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Customers] ([CustomerID]),
+	[CustomerName] [nvarchar](100) NOT NULL,
+	[CustomerPhone] [varchar](15) NOT NULL,
+	[ReservationTime] [datetime] NOT NULL,
+	[NumberOfGuests] [int] NOT NULL CHECK ([NumberOfGuests] > (0)),
+	[Status] [nvarchar](50) DEFAULT ('Pending') CHECK ([Status] IN ('Pending', 'Confirmed', 'Arrived', 'Cancelled')),
+	[CreatedAt] [datetime] DEFAULT (getdate())
 );
 GO
 
 -- ============================================================
--- 16. Bảng Chi tiết gọi món (OrderDetails)
+-- 16. Bảng Đơn gọi món (Orders) - Đã thêm CustomerID & ReservationID
+-- ============================================================
+CREATE TABLE [dbo].[Orders](
+	[OrderID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
+	[CustomerID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Customers] ([CustomerID]), -- Khách theo dõi món & Tích điểm
+	[ReservationID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Reservations] ([ReservationID]), -- Nối với bàn đặt trước
+	[EmployeeID] [int] NOT NULL FOREIGN KEY REFERENCES [dbo].[Employees] ([EmployeeID]),
+	[OrderTime] [datetime] DEFAULT (getdate()),
+	[Status] [nvarchar](50) DEFAULT ('Serving') CHECK ([Status] IN (
+		'Pending',
+		'Serving',
+		'Completed',
+		'Cancelled'
+	))
+);
+GO
+
+-- ============================================================
+-- 17. Bảng Chi tiết gọi món (OrderDetails) - Status Tiếng Anh
 -- ============================================================
 CREATE TABLE [dbo].[OrderDetails](
 	[OrderDetailID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -217,13 +229,19 @@ CREATE TABLE [dbo].[OrderDetails](
 	[Quantity] [int] NOT NULL CHECK ([Quantity] > (0)),
 	[UnitPrice] [decimal](18, 0) NOT NULL,
 	[Note] [nvarchar](255) NULL,
-	[Status] [nvarchar](50) DEFAULT (N'Chờ chế biến') CHECK ([Status] IN (N'Đã hủy', N'Đã phục vụ', N'Đã xong', N'Đang chế biến', N'Chờ chế biến')),
+	[Status] [nvarchar](50) DEFAULT ('Pending') CHECK ([Status] IN (
+		'Pending',
+		'Cooking',
+		'Ready',
+		'Served',
+		'Cancelled'
+	)),
 	[OrderTime] [datetime] DEFAULT (getdate())
 );
 GO
 
 -- ============================================================
--- 17. Bảng Bàn theo đơn (OrderTables)
+-- 18. Bảng Bàn theo đơn (OrderTables)
 -- ============================================================
 CREATE TABLE [dbo].[OrderTables](
 	[OrderID] [int] NOT NULL FOREIGN KEY REFERENCES [dbo].[Orders] ([OrderID]),
@@ -233,7 +251,7 @@ CREATE TABLE [dbo].[OrderTables](
 GO
 
 -- ============================================================
--- 18. Bảng Thanh toán tính tiền (Bills)
+-- 19. Bảng Hóa đơn thanh toán (Bills)
 -- ============================================================
 CREATE TABLE [dbo].[Bills](
 	[BillID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -249,7 +267,7 @@ CREATE TABLE [dbo].[Bills](
 GO
 
 -- ============================================================
--- 19. Bảng Giao dịch thanh toán (Payments)
+-- 20. Bảng Giao dịch thanh toán (Payments) - Status Tiếng Anh
 -- ============================================================
 CREATE TABLE [dbo].[Payments](
 	[PaymentID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -258,24 +276,7 @@ CREATE TABLE [dbo].[Payments](
 	[TransactionNo] [varchar](100) NULL,
 	[AmountPaid] [decimal](18, 0) NOT NULL,
 	[PaymentTime] [datetime] DEFAULT (getdate()),
-	[Status] [nvarchar](50) DEFAULT (N'Đang xử lý') CHECK ([Status] IN (N'Thất bại', N'Thành công', N'Đang xử lý'))
-);
-GO
-
--- ============================================================
--- 20. Bảng Đặt bàn (Reservations)
--- ============================================================
-CREATE TABLE [dbo].[Reservations](
-	[ReservationID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
-	[TableID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Tables] ([TableID]),
-	[EmployeeID] [int] NOT NULL FOREIGN KEY REFERENCES [dbo].[Employees] ([EmployeeID]),
-	[CustomerID] [int] NULL FOREIGN KEY REFERENCES [dbo].[Customers] ([CustomerID]),
-	[CustomerName] [nvarchar](100) NOT NULL,
-	[CustomerPhone] [varchar](15) NOT NULL,
-	[ReservationTime] [datetime] NOT NULL,
-	[NumberOfGuests] [int] NOT NULL CHECK ([NumberOfGuests] > (0)),
-	[Status] [nvarchar](50) DEFAULT (N'Chờ xác nhận') CHECK ([Status] IN (N'Đã hủy', N'Đã đến', N'Đã xác nhận', N'Chờ xác nhận')),
-	[CreatedAt] [datetime] DEFAULT (getdate())
+	[Status] [nvarchar](50) DEFAULT ('Processing') CHECK ([Status] IN ('Processing', 'Success', 'Failed'))
 );
 GO
 
@@ -293,7 +294,7 @@ CREATE TABLE [dbo].[ReservationFeedbacks](
 GO
 
 -- ============================================================
--- 22. Bảng Đánh giá & phản hồi Hóa đơn (Feedbacks) - Đã tích hợp UC-58
+-- 22. Bảng Đánh giá & Phản hồi Hóa đơn (Feedbacks)
 -- ============================================================
 CREATE TABLE [dbo].[Feedbacks](
 	[FeedbackID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -304,13 +305,13 @@ CREATE TABLE [dbo].[Feedbacks](
 	[Rating] [tinyint] NOT NULL CHECK ([Rating] >= (1) AND [Rating] <= (5)),
 	[Content] [nvarchar](1000) NULL,
 	[CreatedAt] [datetime] DEFAULT (getdate()),
-	[IsHidden] [bit] NOT NULL DEFAULT (0),           -- Bổ sung UC-58
-	[HiddenReason] [nvarchar](200) NULL             -- Bổ sung UC-58
+	[IsHidden] [bit] NOT NULL DEFAULT (0),
+	[HiddenReason] [nvarchar](200) NULL
 );
 GO
 
 -- ============================================================
--- 23. Bảng Trả lời phản hồi (FeedbackReplies - UC-57)
+-- 23. Bảng Phản hồi của Quán đối với Feedback (FeedbackReplies)
 -- ============================================================
 CREATE TABLE [dbo].[FeedbackReplies](
 	[ReplyID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -334,7 +335,7 @@ CREATE TABLE [dbo].[WorkAvailabilities](
 GO
 
 -- ============================================================
--- 25. Bảng Banner quảng cáo (Banners - UC-29)
+-- 25. Bảng Banner quảng cáo (Banners)
 -- ============================================================
 CREATE TABLE [dbo].[Banners](
 	[BannerID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -350,7 +351,7 @@ CREATE TABLE [dbo].[Banners](
 GO
 
 -- ============================================================
--- 26. Bảng Tin tức / Bài viết (News - UC-30)
+-- 26. Bảng Tin tức / Sự kiện (News)
 -- ============================================================
 CREATE TABLE [dbo].[News](
 	[NewsID] [int] IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -370,7 +371,7 @@ CREATE TABLE [dbo].[News](
 GO
 
 -- ============================================================
--- 27. Trigger tự trừ kho khi gọi món
+-- 27. Trigger tự động trừ tồn kho khi gọi món
 -- ============================================================
 CREATE TRIGGER [dbo].[TRG_Deduct_Inventory]
 ON [dbo].[OrderDetails]

@@ -105,6 +105,18 @@ public class NewsController : ControllerBase
         };
     }
 
+    private async Task ClearOtherFeaturedNewsAsync(int? excludeNewsId = null)
+    {
+        var otherFeatured = await _context.News
+            .Where(n => n.IsFeatured && (!excludeNewsId.HasValue || n.NewsID != excludeNewsId.Value))
+            .ToListAsync();
+
+        foreach (var item in otherFeatured)
+        {
+            item.IsFeatured = false;
+        }
+    }
+
     /// <summary>UC-30: View News List</summary>
     [HttpGet]
     public async Task<ActionResult<IEnumerable<NewsListDto>>> GetNews(
@@ -200,6 +212,9 @@ public class NewsController : ControllerBase
     {
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
+
+        if (dto.IsFeatured)
+            await ClearOtherFeaturedNewsAsync();
 
         var news = new News
         {

@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ImagePlus, X } from 'lucide-react';
 import { newsApi } from '../../api/contentApi';
 import { useConfirm } from '../../context/ConfirmContext';
 
-// Render content: parse markdown image syntax ![alt](url) thành <img>
+const API_BASE = import.meta.env.VITE_API_URL || '';
+const API_ORIGIN = API_BASE.replace(/\/api\/?$/, '');
+
+function resolveImageUrl(url) {
+    if (!url) return '';
+    if (/^(https?:|data:|blob:)/i.test(url)) return url;
+    const normalizedPath = url.startsWith('/') ? url : `/${url}`;
+    return API_ORIGIN ? `${API_ORIGIN}${normalizedPath}` : normalizedPath;
+}
+
+// Render content: parse markdown image syntax ![alt](url) into <img>
 function renderArticleContent(content) {
-    if (!content) return <p className="text-slate-400 italic">Bài viết chưa có nội dung.</p>;
+    if (!content) return <p className="text-slate-400 italic">This article has no content yet.</p>;
     return content.split('\n').map((line, index) => {
         const imageMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
         if (imageMatch) {
@@ -13,9 +23,9 @@ function renderArticleContent(content) {
             return (
                 <figure key={`img-${index}`} className="my-4">
                     <img
-                        src={src}
+                        src={resolveImageUrl(src)}
                         alt={alt}
-                        className="w-full max-h-[480px] rounded-xl object-contain bg-slate-100"
+                        className="w-full max-h-[480px] rounded-xl bg-slate-100 object-contain"
                     />
                     {alt && <figcaption className="mt-1 text-center text-xs text-slate-400">{alt}</figcaption>}
                 </figure>
@@ -26,16 +36,11 @@ function renderArticleContent(content) {
     });
 }
 
-// Lấy URL ảnh đầu tiên trong content — fallback khi không có thumbnail
-function extractFirstImage(content) {
-    if (!content) return null;
-    const match = content.match(/!\[[^\]]*\]\(([^)\s]+)\)/);
-    return match ? match[1] : null;
-}
-
-// Ảnh hiện trong dạnh sách: thumbnail nếu có, fallback nhảnh đầu content
+// Fallback for legacy articles without a thumbnailUrl
 function getDisplayImage(item) {
-    return item.thumbnailUrl || extractFirstImage(item.content) || null;
+    if (item.thumbnailUrl) return item.thumbnailUrl;
+    const match = item.content?.match(/!\[[^\]]*\]\(([^)\s]+)\)/);
+    return match ? match[1] : null;
 }
 
 const emptyNews = {
@@ -66,69 +71,55 @@ export default function NewsManagement() {
     const [search, setSearch] = useState('');
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
-    const [uploadingImage, setUploadingImage] = useState(false);
-    const [uploadingThumbnail, setUploadingThumbnail] = useState(false);
+    const [uploadingTarget, setUploadingTarget] = useState(null); // null | 'content' | 'thumbnail'
     const [error, setError] = useState('');
+    const [formError, setFormError] = useState('');
     const [formOpen, setFormOpen] = useState(false);
     const [editing, setEditing] = useState(null);
     const [form, setForm] = useState(emptyNews);
     const [detail, setDetail] = useState(null);
-    const thumbnailInputRef = useRef(null);
 
     const uploadImageFile = async (file) => {
         const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
         if (!allowedTypes.includes(file.type)) {
-            setError('Chỉ chấp nhận JPG, PNG, WEBP hoặc GIF.');
+            setFormError('Only JPG, PNG, WEBP, or GIF files are allowed.');
             return null;
         }
         if (file.size > 5 * 1024 * 1024) {
-            setError('Ảnh không được vượt quá 5 MB.');
+            setFormError('Image size must not exceed 5 MB.');
             return null;
         }
         const { url } = await newsApi.uploadImage(file);
-        if (!url) throw new Error('Server không trả về URL ảnh.');
+        if (!url) throw new Error('Server did not return an image URL.');
         return url;
     };
 
-    // Upload ảnh chèn vào nội dung (content)
-    const handleImageUpload = async (event) => {
+    const handleUpload = (target) => async (event) => {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file) return;
-        setUploadingImage(true);
-        setError('');
-        try {
-            const url = await uploadImageFile(file);
-            if (!url) return;
-            const altText = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '');
-            const imageMarkdown = `![${altText}](${url})`;
-            setForm((current) => ({
-                ...current,
-                content: `${current.content}${current.content && !current.content.endsWith('\n') ? '\n' : ''}${imageMarkdown}\n`,
-                thumbnailUrl: current.thumbnailUrl || url,
-            }));
-        } catch (err) {
-            setError(`Không thể upload ảnh: ${err.message}`);
-        } finally {
-            setUploadingImage(false);
-        }
-    };
 
-    // Upload ảnh thumbnail riêng
-    const handleThumbnailUpload = async (event) => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (!file) return;
-        setUploadingThumbnail(true);
-        setError('');
+        setUploadingTarget(target);
+        setFormError('');
         try {
             const url = await uploadImageFile(file);
             if (!url) return;
-            setForm((current) => ({ ...current, thumbnailUrl: url }));
+
+            if (target === 'thumbnail') {
+                setForm((current) => ({ ...current, thumbnailUrl: url }));
+            } else {
+                const altText = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '');
+                const imageMarkdown = `![${altText}](${url})`;
+                setForm((current) => ({
+                    ...current,
+                    content: `${current.content}${current.content && !current.content.endsWith('\n') ? '\n' : ''}${imageMarkdown}\n`,
+                    thumbnailUrl: current.thumbnailUrl || url,
+                }));
+            }
         } catch (err) {
-            setError(`Không thể upload thumbnail: ${err.message}`);
+            setFormError(`Unable to upload image: ${err.message}`);
         } finally {
-            setUploadingThumbnail(false);
+            setUploadingTarget(null);
         }
     };
 
@@ -154,16 +145,16 @@ export default function NewsManagement() {
     const openCreate = () => {
         setEditing(null);
         setForm({ ...emptyNews });
+        setFormError('');
         setFormOpen(true);
-        setError('');
     };
 
     const openEdit = async (item) => {
         setError('');
+        setFormError('');
 
         try {
             const fullNews = await newsApi.get(item.newsID);
-
             setEditing(fullNews);
             setForm({
                 title: fullNews.title || '',
@@ -192,21 +183,71 @@ export default function NewsManagement() {
         }
     };
 
+    // Ensure only 1 featured article exists at any time
+    const unfeatureOtherArticles = async (excludeNewsId) => {
+        const featuredIds = new Set(
+            items
+                .filter((item) => item.isFeatured && item.newsID !== excludeNewsId)
+                .map((item) => item.newsID)
+        );
+
+        try {
+            let currentPage = 1;
+            let totalPagesToCheck = 1;
+            do {
+                const res = await newsApi.list({ page: currentPage, pageSize: 50, search: '' });
+                (res.items || []).forEach((item) => {
+                    if (item.isFeatured && item.newsID !== excludeNewsId) {
+                        featuredIds.add(item.newsID);
+                    }
+                });
+                totalPagesToCheck = Math.max(1, Math.ceil((res.totalCount || 0) / 50));
+                currentPage += 1;
+            } while (currentPage <= totalPagesToCheck && currentPage <= 20);
+        } catch {
+            // Fallback to currently loaded items if scanning pages fails
+        }
+
+        for (const id of featuredIds) {
+            const fullOther = await newsApi.get(id);
+            await newsApi.update(id, {
+                title: fullOther.title || '',
+                summary: fullOther.summary || null,
+                content: fullOther.content || null,
+                thumbnailUrl: fullOther.thumbnailUrl || null,
+                category: fullOther.category || null,
+                author: fullOther.author || null,
+                isPublished: Boolean(fullOther.isPublished),
+                isFeatured: false,
+            });
+        }
+    };
+
     const handleSubmit = async (event) => {
         event.preventDefault();
+        setFormError('');
+
+        if (!form.thumbnailUrl) {
+            setFormError('Please upload a thumbnail image from your computer.');
+            return;
+        }
+
         setSaving(true);
-        setError('');
 
         const payload = {
             ...form,
             summary: form.summary || null,
             content: form.content || null,
-            thumbnailUrl: form.thumbnailUrl || null,
+            thumbnailUrl: form.thumbnailUrl,
             category: form.category || null,
             author: form.author || null,
         };
 
         try {
+            if (form.isFeatured) {
+                await unfeatureOtherArticles(editing?.newsID);
+            }
+
             if (editing) {
                 await newsApi.update(editing.newsID, payload);
             } else {
@@ -216,7 +257,7 @@ export default function NewsManagement() {
             setFormOpen(false);
             await loadNews();
         } catch (err) {
-            setError(`Unable to save article: ${err.message}`);
+            setFormError(`Unable to save article: ${err.message}`);
         } finally {
             setSaving(false);
         }
@@ -253,6 +294,10 @@ export default function NewsManagement() {
     };
 
     const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+    const isBusy = saving || uploadingTarget !== null;
+    const currentFeatured = items.find(
+        (item) => item.isFeatured && item.newsID !== editing?.newsID
+    );
 
     return (
         <div className="mx-auto max-w-7xl space-y-6">
@@ -328,86 +373,86 @@ export default function NewsManagement() {
                                 </thead>
 
                                 <tbody className="divide-y divide-slate-100">
-                                    {items.map((item) => (
-                                        <tr key={item.newsID} className="hover:bg-slate-50">
-                                            <td className="max-w-sm px-5 py-4">
-                                                <div className="flex items-center gap-3">
-                                                    {(() => {
-                                                        const img = getDisplayImage(item);
-                                                        return img ? (
+                                    {items.map((item) => {
+                                        const img = getDisplayImage(item);
+                                        return (
+                                            <tr key={item.newsID} className="hover:bg-slate-50">
+                                                <td className="max-w-sm px-5 py-4">
+                                                    <div className="flex items-center gap-3">
+                                                        {img && (
                                                             <img
-                                                                src={img}
-                                                                alt=""
+                                                                src={resolveImageUrl(img)}
+                                                                alt={item.title}
                                                                 className="h-12 w-16 shrink-0 rounded-lg bg-slate-100 object-cover"
                                                             />
-                                                        ) : null;
-                                                    })()}
-                                                    <div className="min-w-0">
-                                                        <p className="truncate font-semibold text-slate-900">
-                                                            {item.title}
-                                                        </p>
-                                                        <p className="mt-1 truncate text-xs text-slate-500">
-                                                            {item.summary || 'No summary'}
-                                                        </p>
+                                                        )}
+                                                        <div className="min-w-0">
+                                                            <p className="truncate font-semibold text-slate-900">
+                                                                {item.title}
+                                                            </p>
+                                                            <p className="mt-1 truncate text-xs text-slate-500">
+                                                                {item.summary || 'No summary'}
+                                                            </p>
+                                                        </div>
                                                     </div>
-                                                </div>
-                                            </td>
+                                                </td>
 
-                                            <td className="px-5 py-4 text-slate-600">
-                                                {item.category || '—'}
-                                            </td>
+                                                <td className="px-5 py-4 text-slate-600">
+                                                    {item.category || '—'}
+                                                </td>
 
-                                            <td className="px-5 py-4">
-                                                <span
-                                                    className={`rounded-full px-2.5 py-1 text-xs font-bold ${item.isPublished
+                                                <td className="px-5 py-4">
+                                                    <span
+                                                        className={`rounded-full px-2.5 py-1 text-xs font-bold ${item.isPublished
                                                             ? 'bg-emerald-100 text-emerald-800'
                                                             : 'bg-slate-100 text-slate-600'
-                                                        }`}
-                                                >
-                                                    {item.isPublished ? 'Published' : 'Draft'}
-                                                </span>
-                                                {item.isFeatured && (
-                                                    <span className="ml-1 rounded-full bg-amber-100 px-2 py-1 text-xs font-bold text-amber-800">
-                                                        Featured
+                                                            }`}
+                                                    >
+                                                        {item.isPublished ? 'Published' : 'Draft'}
                                                     </span>
-                                                )}
-                                            </td>
+                                                    {item.isFeatured && (
+                                                        <span className="ml-1 rounded-full bg-amber-100 px-2 py-1 text-xs font-bold text-amber-800">
+                                                            Featured
+                                                        </span>
+                                                    )}
+                                                </td>
 
-                                            <td className="px-5 py-4 text-slate-600">
-                                                {dateLabel(item.createdAt)}
-                                            </td>
+                                                <td className="px-5 py-4 text-slate-600">
+                                                    {dateLabel(item.createdAt)}
+                                                </td>
 
-                                            <td className="px-5 py-4 text-slate-600">
-                                                {item.viewCount}
-                                            </td>
+                                                <td className="px-5 py-4 text-slate-600">
+                                                    {item.viewCount}
+                                                </td>
 
-                                            <td className="px-5 py-4">
-                                                <div className="flex justify-end gap-2">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openDetail(item)}
-                                                        className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                                                    >
-                                                        Details
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openEdit(item)}
-                                                        className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                                                    >
-                                                        Edit
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleDelete(item)}
-                                                        className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                                                    >
-                                                        Delete
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    ))}
+                                                <td className="px-5 py-4">
+                                                    <div className="flex justify-end gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openDetail(item)}
+                                                            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                                        >
+                                                            Details
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openEdit(item)}
+                                                            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                                        >
+                                                            Edit
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDelete(item)}
+                                                            className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                                                        >
+                                                            Delete
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
@@ -465,12 +510,12 @@ export default function NewsManagement() {
                             </button>
                         </div>
 
-                        {error && (
+                        {formError && (
                             <div
                                 role="alert"
                                 className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
                             >
-                                {error}
+                                {formError}
                             </div>
                         )}
 
@@ -514,77 +559,68 @@ export default function NewsManagement() {
 
                         <div className="flex flex-wrap items-center gap-3">
                             <label
-                                className={`inline-flex items-center rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 ${uploadingImage
-                                        ? 'cursor-not-allowed opacity-50'
-                                        : 'cursor-pointer hover:bg-slate-50'
+                                className={`inline-flex items-center rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 ${isBusy
+                                    ? 'cursor-not-allowed opacity-50'
+                                    : 'cursor-pointer hover:bg-slate-50'
                                     }`}
                             >
-                                {uploadingImage ? 'Uploading image...' : 'Insert image'}
+                                {uploadingTarget === 'content' ? 'Uploading image...' : 'Insert image into content'}
                                 <input
                                     type="file"
                                     accept="image/jpeg,image/png,image/webp,image/gif"
                                     className="sr-only"
-                                    disabled={uploadingImage || saving}
-                                    onChange={handleImageUpload}
+                                    disabled={isBusy}
+                                    onChange={handleUpload('content')}
                                 />
                             </label>
                             <span className="text-xs text-slate-500">
-                                JPG, PNG, WEBP, or GIF · up to 5 MB
+                                JPG, PNG, WEBP, or GIF · up to 5 MB (appended to article content)
                             </span>
                         </div>
-                        <p className="text-xs text-slate-500">
-                            The uploaded image will be added at the end of the article content.
-                        </p>
 
-                        <div className="space-y-1">
-                            <p className="text-sm font-semibold text-slate-700">Ảnh thumbnail</p>
-                            {/* Preview thumbnail */}
+                        <div className="space-y-2">
+                            <p className="text-sm font-semibold text-slate-700">Thumbnail Image *</p>
                             {form.thumbnailUrl && (
                                 <div className="relative inline-block">
                                     <img
-                                        src={form.thumbnailUrl}
-                                        alt="thumbnail preview"
-                                        className="h-28 w-48 rounded-lg object-cover border border-slate-200 bg-slate-100"
+                                        src={resolveImageUrl(form.thumbnailUrl)}
+                                        alt="Thumbnail preview"
+                                        className="h-28 w-48 rounded-lg border border-slate-200 bg-slate-100 object-cover"
                                     />
                                     <button
                                         type="button"
                                         onClick={() => setForm({ ...form, thumbnailUrl: '' })}
                                         className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full bg-rose-500 text-white shadow hover:bg-rose-600"
-                                        title="Xóa thumbnail"
+                                        title="Remove thumbnail"
                                     >
                                         <X size={12} />
                                     </button>
                                 </div>
                             )}
-                            <div className="flex flex-wrap items-center gap-2">
-                                {/* Nút upload thumbnail */}
+                            <div className="flex flex-wrap items-center gap-3">
                                 <label
-                                    className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 ${
-                                        uploadingThumbnail ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-slate-50'
-                                    }`}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 ${isBusy
+                                        ? 'cursor-not-allowed opacity-50'
+                                        : 'cursor-pointer hover:bg-slate-50'
+                                        }`}
                                 >
                                     <ImagePlus size={15} />
-                                    {uploadingThumbnail ? 'Đang upload...' : 'Upload thumbnail'}
+                                    {uploadingTarget === 'thumbnail'
+                                        ? 'Uploading...'
+                                        : form.thumbnailUrl
+                                            ? 'Change thumbnail'
+                                            : 'Upload from computer'}
                                     <input
-                                        ref={thumbnailInputRef}
                                         type="file"
                                         accept="image/jpeg,image/png,image/webp,image/gif"
                                         className="sr-only"
-                                        disabled={uploadingThumbnail || saving}
-                                        onChange={handleThumbnailUpload}
+                                        disabled={isBusy}
+                                        onChange={handleUpload('thumbnail')}
                                     />
                                 </label>
-                                <span className="text-xs text-slate-400">hoặc nhập URL:</span>
-                                <input
-                                    type="url"
-                                    maxLength={500}
-                                    className={`${inputClass} flex-1 min-w-[180px]`}
-                                    value={form.thumbnailUrl}
-                                    onChange={(event) =>
-                                        setForm({ ...form, thumbnailUrl: event.target.value })
-                                    }
-                                    placeholder="https://..."
-                                />
+                                <span className="text-xs text-slate-500">
+                                    Upload required · JPG, PNG, WEBP, or GIF (up to 5 MB)
+                                </span>
                             </div>
                         </div>
 
@@ -613,29 +649,38 @@ export default function NewsManagement() {
                             </label>
                         </div>
 
-                        <div className="flex flex-wrap gap-6">
-                            <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                                <input
-                                    type="checkbox"
-                                    checked={form.isPublished}
-                                    onChange={(event) =>
-                                        setForm({ ...form, isPublished: event.target.checked })
-                                    }
-                                    className="h-4 w-4 accent-amber-700"
-                                />
-                                Publish
-                            </label>
-                            <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                                <input
-                                    type="checkbox"
-                                    checked={form.isFeatured}
-                                    onChange={(event) =>
-                                        setForm({ ...form, isFeatured: event.target.checked })
-                                    }
-                                    className="h-4 w-4 accent-amber-700"
-                                />
-                                Featured article
-                            </label>
+                        <div className="space-y-2">
+                            <div className="flex flex-wrap gap-6">
+                                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+                                    <input
+                                        type="checkbox"
+                                        checked={form.isPublished}
+                                        onChange={(event) =>
+                                            setForm({ ...form, isPublished: event.target.checked })
+                                        }
+                                        className="h-4 w-4 accent-amber-700"
+                                    />
+                                    Publish
+                                </label>
+                                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+                                    <input
+                                        type="checkbox"
+                                        checked={form.isFeatured}
+                                        onChange={(event) =>
+                                            setForm({ ...form, isFeatured: event.target.checked })
+                                        }
+                                        className="h-4 w-4 accent-amber-700"
+                                    />
+                                    Featured article
+                                </label>
+                            </div>
+                            {form.isFeatured && (
+                                <p className="text-xs text-amber-700">
+                                    {currentFeatured
+                                        ? `Only one article can be featured at a time. Saving will unfeature "${currentFeatured.title}".`
+                                        : 'Only one article can be featured at a time. Any previously featured article will be unfeatured.'}
+                                </p>
+                            )}
                         </div>
 
                         <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
@@ -648,10 +693,14 @@ export default function NewsManagement() {
                             </button>
                             <button
                                 type="submit"
-                                disabled={saving || uploadingImage || uploadingThumbnail}
+                                disabled={isBusy}
                                 className="rounded-xl bg-[#081126] px-5 py-2 text-sm font-bold text-white disabled:opacity-50"
                             >
-                                {saving ? 'Đang lưu...' : uploadingImage ? 'Đang upload ảnh...' : uploadingThumbnail ? 'Đang upload thumbnail...' : 'Lưu bài viết'}
+                                {saving
+                                    ? 'Saving...'
+                                    : uploadingTarget
+                                        ? 'Uploading image...'
+                                        : 'Save Article'}
                             </button>
                         </div>
                     </form>
@@ -685,7 +734,7 @@ export default function NewsManagement() {
 
                         {detail.thumbnailUrl && (
                             <img
-                                src={detail.thumbnailUrl}
+                                src={resolveImageUrl(detail.thumbnailUrl)}
                                 alt={detail.title}
                                 className="mt-4 max-h-64 w-full rounded-xl bg-slate-100 object-cover"
                             />
