@@ -43,8 +43,12 @@ function DashboardIndexRedirect() {
     const { currentUser } = useAuth();
     const role = (currentUser?.role || currentUser?.roleName || '').trim().toLowerCase();
 
-    if (role === 'admin' || role === 'manager') {
+    if (role === 'owner' || role === 'admin') {
         return <Navigate to="/dashboard/analytics" replace />;
+    }
+    if (role === 'manager') {
+        // Manager không xem Business Dashboard -> chuyển thẳng vào Reservations
+        return <Navigate to="/dashboard/reservations" replace />;
     }
     if (role === 'kitchen') {
         return <Navigate to="/dashboard/kitchen" replace />;
@@ -56,12 +60,13 @@ function DashboardIndexRedirect() {
 }
 
 export default function AppRoutes() {
-    // 5 Role chính: Admin, Manager, Staff, Customer, Kitchen
-    const ROLES_ADMIN_MANAGER = ['Admin', 'Manager'];
-    const ROLES_STAFF = ['Admin', 'Manager', 'Staff'];
-    const ROLES_KITCHEN = ['Admin', 'Manager', 'Kitchen'];
-    const ROLES_ALL_STAFF = ['Admin', 'Manager', 'Staff', 'Kitchen'];
-    const ROLES_CUSTOMER = ['Customer', 'Admin', 'Manager'];
+    // 5 Role chính: Owner/Admin, Manager, Staff, Kitchen, Customer
+    const ROLES_OWNER_ONLY = ['Owner', 'Admin'];
+    const ROLES_ADMIN_MANAGER = ['Owner', 'Admin', 'Manager'];
+    const ROLES_STAFF = ['Owner', 'Admin', 'Manager', 'Staff'];
+    const ROLES_KITCHEN = ['Owner', 'Admin', 'Manager', 'Kitchen'];
+    const ROLES_ALL_STAFF = ['Owner', 'Admin', 'Manager', 'Staff', 'Kitchen'];
+    const ROLES_CUSTOMER = ['Customer', 'Owner', 'Admin', 'Manager'];
 
     return (
         <RouterRoutes>
@@ -74,6 +79,7 @@ export default function AppRoutes() {
                 <RouterRoute path="news" element={<News />} />
                 <RouterRoute path="restaurant-info" element={<News />} />
                 <RouterRoute path="restaurant-layout" element={<RestaurantLayout />} />
+                <RouterRoute path="reservations" element={<Navigate to="/restaurant-layout" replace />} />
 
                 {/* Các trang dành riêng cho Khách hàng đã đăng nhập */}
                 <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_CUSTOMER} />}>
@@ -82,7 +88,6 @@ export default function AppRoutes() {
                     <RouterRoute path="my-reservations" element={<MyReservations />} />
                     <RouterRoute path="feedback" element={<FeedbackManagement />} />
                 </RouterRoute>
-                <RouterRoute path="reservations" element={<ReservationManagement />} />
             </RouterRoute>
 
             {/* ============================================================
@@ -111,25 +116,29 @@ export default function AppRoutes() {
                     {/* Tự chuyển hướng về màn hình chính theo role */}
                     <RouterRoute index element={<DashboardIndexRedirect />} />
 
-                    {/* Dùng chung cho cả 4 role nội bộ: Admin, Manager, Staff, Kitchen */}
+                    {/* Dùng chung cho cả 4 role nội bộ (hồ sơ & đăng ký/xem ca làm) */}
                     <RouterRoute path="profile" element={<Profile />} />
-                    <RouterRoute path="menu" element={<Menu />} />
+                    <RouterRoute path="shifts" element={<ShiftManagement />} />
 
-                    {/* NHÓM 1: ADMIN & MANAGER */}
-                    <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_ADMIN_MANAGER} />}>
+                    {/* NHÓM 1: CHỈ OWNER / ADMIN */}
+                    <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_OWNER_ONLY} />}>
                         <RouterRoute path="analytics" element={<AnalyticsDashboard />} />
-                        <RouterRoute path="accounts" element={<AccountManagement />} />
-                        <RouterRoute path="employees" element={<EmployeeScheduleManagement />} />
-                        <RouterRoute path="shifts" element={<ShiftManagement />} />
+                    </RouterRoute>
+
+                    {/* NHÓM 2: OWNER / ADMIN & MANAGER */}
+                    <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_ADMIN_MANAGER} />}>
+                        <RouterRoute path="reservations" element={<ReservationManagement />} />
+                        <RouterRoute path="menu" element={<Menu />} />
                         <RouterRoute path="promotions" element={<PromotionManagement />} />
                         <RouterRoute path="banners" element={<BannerManagement />} />
                         <RouterRoute path="news" element={<NewsManagement />} />
+                        <RouterRoute path="employees" element={<EmployeeScheduleManagement />} />
+                        <RouterRoute path="accounts" element={<AccountManagement />} />
                         <RouterRoute path="feedback" element={<FeedbackManagement />} />
                     </RouterRoute>
 
-                    {/* NHÓM 2: STAFF (Phục vụ, Đặt bàn, Thu ngân) */}
+                    {/* NHÓM 3: STAFF (Bàn, Gọi món, Lịch sử đơn, Phục vụ, Thu ngân) */}
                     <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_STAFF} />}>
-                        <RouterRoute path="reservations" element={<ReservationManagement />} />
                         <RouterRoute path="tables" element={<TableLayout />} />
                         <RouterRoute path="orders" element={<OrderManagement />} />
                         <RouterRoute path="order-history" element={<OrderHistory />} />
@@ -137,7 +146,7 @@ export default function AppRoutes() {
                         <RouterRoute path="billing" element={<BillingPayment />} />
                     </RouterRoute>
 
-                    {/* NHÓM 3: KITCHEN (Bếp & Số lượng món hằng ngày) */}
+                    {/* NHÓM 4: KITCHEN (Bếp KDS & Xem số lượng món hằng ngày) */}
                     <RouterRoute element={<ProtectedRoute allowedRoles={ROLES_KITCHEN} />}>
                         <RouterRoute path="kitchen" element={<KitchenDisplay />} />
                         <RouterRoute path="daily-inventory" element={<DailyInventoryManagement />} />

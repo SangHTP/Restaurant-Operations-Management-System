@@ -1,10 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import IconGlyph from '../../components/common/IconGlyph';
+import TableVisualPicker from '../../components/common/TableVisualPicker';
 import { useConfirm } from '../../context/ConfirmContext';
 import { CalendarDays, Clock3, FileText, MapPin, Phone, Users } from 'lucide-react';
 import { reservationManagementApi } from '../../api/reservationFeedbackApi';
-import { getMenuItems } from '../../api/menuApi';
+
+const normalizeStatus = (status) => {
+    if (status === 'Đã xác nhận' || status === 'Confirmed') return 'Confirmed';
+    if (status === 'Đã đến' || status === 'Arrived' || status === 'Seated') return 'Seated';
+    if (status === 'Đã hủy' || status === 'Cancelled') return 'Cancelled';
+    return 'Pending';
+};
 
 const formatReservation = (reservation) => {
     const time = new Date(reservation.reservationTime);
@@ -22,10 +29,8 @@ const formatReservation = (reservation) => {
         time: time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
         tableArea: reservation.areaName || 'Unassigned',
         tableNumber: reservation.tableName || 'Unassigned',
-        status: reservation.status,
+        status: normalizeStatus(reservation.status),
         createdAt: reservation.createdAt ? new Date(reservation.createdAt).toLocaleString() : '—',
-        preorderID: reservation.preorderID,
-        preorderItems: reservation.preorderItems || [],
     };
 };
 
@@ -37,12 +42,10 @@ const getLocalDate = () => {
 export default function ReservationManagement() {
     const { currentUser } = useAuth();
     const confirm = useConfirm();
-    const isStaffOrManager = ['Staff', 'Manager', 'Owner', 'Admin'].includes(currentUser?.role);
+    const userRole = (currentUser?.role || currentUser?.roleName || '').trim().toLowerCase();
+    const isStaffOrManager = ['staff', 'manager', 'owner', 'admin'].includes(userRole);
 
     const [reservations, setReservations] = useState([]);
-    const [tables, setTables] = useState([]);
-    const [menuItems, setMenuItems] = useState([]);
-    const [preorderQuantities, setPreorderQuantities] = useState({});
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [loadError, setLoadError] = useState('');
@@ -62,6 +65,7 @@ export default function ReservationManagement() {
         date: getLocalDate(),
         time: '19:00',
         tableID: '',
+        tableName: '',
     });
 
     const loadReservations = async () => {
@@ -87,17 +91,32 @@ export default function ReservationManagement() {
             setIsLoading(false);
             return;
         }
-
-        Promise.all([reservationManagementApi.list(), reservationManagementApi.tables(), getMenuItems()])
-            .then(([reservationResult, tableResult, menuResult]) => {
-                setReservations(reservationResult.map(formatReservation));
-                setTables(tableResult);
-                setMenuItems(menuResult.filter(item => item.isActive ?? item.IsActive ?? true));
-                setLoadError('');
-            })
-            .catch(error => setLoadError(error.message || 'Could not load reservation data.'))
-            .finally(() => setIsLoading(false));
+        loadReservations();
     }, [isStaffOrManager]);
+
+    // Tự động tính danh sách bàn đã bị đặt trùng ngày + giờ đang chọn trên Form
+    // 1. Tính danh sách bàn trùng khung giờ (±2 tiếng) gồm cả đơn Pending, Confirmed và Seated
+    const bookedTableIdsForSelectedSlot = useMemo(() => {
+        if (!formRes.date || !formRes.time) return [];
+        const targetTime = new Date(`${formRes.date}T${formRes.time}:00`).getTime();
+        const twoHoursMs = 2 * 60 * 60 * 1000;
+        return reservations
+            .filter(r =>
+                r.tableID &&
+                ['Pending', 'Confirmed', 'Seated'].includes(r.status) &&
+                (!editingReservation || r.reservationID !== editingReservation.reservationID) &&
+                Math.abs(new Date(r.reservationTime).getTime() - targetTime) < twoHoursMs
+            )
+            .map(r => r.tableID);
+    }, [reservations, formRes.date, formRes.time, editingReservation]);
+
+    // 2. Tự động bỏ chọn bàn nếu nhân viên đổi giờ sang lúc bàn đó đã có khách đặt
+    useEffect(() => {
+        if (formRes.tableID && bookedTableIdsForSelectedSlot.map(String).includes(String(formRes.tableID))) {
+            setFormRes(prev => ({ ...prev, tableID: '', tableName: '' }));
+            showToast('Bàn đang chọn bị trùng lịch ở khung giờ mới, vui lòng chọn bàn khác.');
+        }
+    }, [bookedTableIdsForSelectedSlot]);
 
     const showToast = (msg) => {
         setToast(msg);
@@ -134,12 +153,7 @@ export default function ReservationManagement() {
                 numberOfGuests: guests,
                 reservationTime: `${formRes.date}T${formRes.time}:00`,
                 tableID: formRes.tableID ? Number(formRes.tableID) : null,
-                preorderItems: Object.entries(preorderQuantities)
-                    .filter(([, quantity]) => Number(quantity) > 0)
-                    .map(([menuItemID, quantity]) => ({
-                        menuItemID: Number(menuItemID),
-                        quantity: Number(quantity),
-                    })),
+                preorderItems: [],
             };
             let mapped = editingReservation;
             if (editingReservation) {
@@ -160,8 +174,8 @@ export default function ReservationManagement() {
                 date: getLocalDate(),
                 time: '19:00',
                 tableID: '',
+                tableName: '',
             });
-            setPreorderQuantities({});
             showToast(editingReservation
                 ? `Reservation ${mapped.id} updated successfully`
                 : `Reservation ${mapped.id} created successfully`);
@@ -178,6 +192,7 @@ export default function ReservationManagement() {
         const date = `${time.getFullYear()}-${String(time.getMonth() + 1).padStart(2, '0')}-${String(time.getDate()).padStart(2, '0')}`;
         const timeValue = `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`;
         setEditingReservation(reservation);
+        setFormError('');
         setFormRes({
             customerName: reservation.customerName,
             phone: reservation.phone,
@@ -186,25 +201,26 @@ export default function ReservationManagement() {
             date,
             time: timeValue,
             tableID: reservation.tableID ? String(reservation.tableID) : '',
+            tableName: reservation.tableID ? `${reservation.tableArea} · ${reservation.tableNumber}` : '',
         });
-        setPreorderQuantities(reservation.preorderID
-            ? {}
-            : Object.fromEntries(reservation.preorderItems.map(item => [item.menuItemID, item.quantity])));
         setIsCreateModalOpen(true);
     };
 
     const handleUpdateStatus = async (id, nextStatus) => {
+        if (isSaving) return;
+        const reservation = reservations.find(item => item.id === id);
+        if (!reservation) return;
+
         if (nextStatus === 'Cancelled') {
-            const reservation = reservations.find((item) => item.id === id);
             const shouldCancel = await confirm({
                 title: 'Cancel this reservation?',
-                message: `Are you sure you want to cancel${reservation ? ` ${reservation.customerName}'s reservation` : ' this reservation'} (${id})?`,
+                message: `Are you sure you want to cancel ${reservation.customerName}'s reservation (${id})?`,
                 confirmText: 'Cancel Reservation',
             });
             if (!shouldCancel) return;
         }
-        const reservation = reservations.find(item => item.id === id);
-        if (!reservation) return;
+
+        setIsSaving(true);
         try {
             if (nextStatus === 'Cancelled') {
                 await reservationManagementApi.cancel(reservation.reservationID);
@@ -215,6 +231,8 @@ export default function ReservationManagement() {
             showToast(`Reservation ${id} updated → ${nextStatus}`);
         } catch (error) {
             showToast(error.message || 'Could not update the reservation.');
+        } finally {
+            setIsSaving(false);
         }
     };
 
@@ -233,16 +251,10 @@ export default function ReservationManagement() {
             Seated: 'bg-indigo-100 text-indigo-800 border-indigo-300',
             Cancelled: 'bg-rose-100 text-rose-800 border-rose-300',
         };
-        const labels = {
-            Confirmed: 'Confirmed',
-            Pending: 'Pending',
-            Seated: 'Seated',
-            Cancelled: 'Cancelled',
-        };
         return (
             <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${styles[status] || 'bg-slate-100 text-slate-700'}`}>
                 <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                {labels[status] || status}
+                {status}
             </span>
         );
     };
@@ -252,7 +264,7 @@ export default function ReservationManagement() {
 
             {/* TOAST */}
             {toast && (
-                <div className="fixed top-20 right-6 z-50 bg-[#081126] text-[#DCC8A8] border border-[#DCC8A8]/40 px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 animate-bounce">
+                <div className="fixed top-20 right-6 z-[60] bg-[#081126] text-[#DCC8A8] border border-[#DCC8A8]/40 px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 animate-bounce">
                     <IconGlyph glyph="✨" size={16} />
                     <span className="text-xs font-bold">{toast}</span>
                 </div>
@@ -269,13 +281,14 @@ export default function ReservationManagement() {
                         Reservation Management
                     </h1>
                     <p className="text-sm text-[#B7C0D1] mt-2">
-                        Manage bookings, confirm guests, and coordinate table assignments.
+                        Manage bookings, confirm guests, and assign tables visually on the floor map.
                     </p>
                 </div>
 
                 <button
                     onClick={() => {
                         setEditingReservation(null);
+                        setFormError('');
                         setFormRes({
                             customerName: '',
                             phone: '',
@@ -284,12 +297,12 @@ export default function ReservationManagement() {
                             date: getLocalDate(),
                             time: '19:00',
                             tableID: '',
+                            tableName: '',
                         });
-                        setPreorderQuantities({});
                         setIsCreateModalOpen(true);
                     }}
                     disabled={!isStaffOrManager}
-                    className="relative z-10 px-5 py-3 bg-[#DCC8A8] text-[#081126] font-bold text-sm rounded-xl shadow hover:bg-[#ebd9bd] transition cursor-pointer"
+                    className="relative z-10 px-5 py-3 bg-[#DCC8A8] text-[#081126] font-bold text-sm rounded-xl shadow hover:bg-[#ebd9bd] transition cursor-pointer disabled:opacity-50"
                 >
                     + New Reservation
                 </button>
@@ -318,13 +331,12 @@ export default function ReservationManagement() {
                         <button
                             key={st}
                             onClick={() => setFilterStatus(st)}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition whitespace-nowrap cursor-pointer ${
-                                filterStatus === st
+                            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition whitespace-nowrap cursor-pointer ${filterStatus === st
                                     ? 'bg-[#081126] text-[#DCC8A8] border-[#DCC8A8]'
                                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                            }`}
+                                }`}
                         >
-                            {{ All: 'All', Pending: 'Pending', Confirmed: 'Confirmed', Seated: 'Seated', Cancelled: 'Cancelled' }[st]}
+                            {st}
                         </button>
                     ))}
                 </div>
@@ -351,11 +363,10 @@ export default function ReservationManagement() {
                                 type="button"
                                 key={res.id}
                                 onClick={() => setSelectedRes(res)}
-                                className={`w-full p-4 sm:px-5 sm:py-4 text-left transition cursor-pointer grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-l-[3px] ${
-                                    selectedRes?.id === res.id
+                                className={`w-full p-4 sm:px-5 sm:py-4 text-left transition cursor-pointer grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-l-[3px] ${selectedRes?.id === res.id
                                         ? 'bg-amber-50/70 border-l-[#081126]'
                                         : 'bg-white hover:bg-slate-50 border-l-transparent'
-                                }`}
+                                    }`}
                             >
                                 <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2.5">
@@ -366,7 +377,7 @@ export default function ReservationManagement() {
                                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-2 text-xs text-slate-500">
                                         <span className="inline-flex items-center gap-1.5"><Phone size={13} className="text-slate-400" />{res.phone}</span>
                                         <span className="inline-flex items-center gap-1.5"><Users size={14} className="text-slate-400" />{res.guests} guests</span>
-                                        <span className="inline-flex items-center gap-1.5"><MapPin size={13} className="text-slate-400" />{res.tableArea} · Table {res.tableNumber}</span>
+                                        <span className="inline-flex items-center gap-1.5"><MapPin size={13} className="text-slate-400" />{res.tableArea} · {res.tableNumber}</span>
                                     </div>
                                 </div>
 
@@ -427,26 +438,8 @@ export default function ReservationManagement() {
 
                                 <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200">
                                     <span className="text-slate-400 block text-[10px] uppercase font-bold">Area & Table</span>
-                                    <p className="font-bold text-indigo-900 mt-0.5"><IconGlyph glyph="🏛️" size={14} /> {selectedRes.tableArea} — Table {selectedRes.tableNumber}</p>
+                                    <p className="font-bold text-indigo-900 mt-0.5"><IconGlyph glyph="🏛️" size={14} /> {selectedRes.tableArea} — {selectedRes.tableNumber}</p>
                                 </div>
-
-                                {selectedRes.preorderItems.length > 0 && (
-                                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
-                                        <span className="block text-[10px] font-bold uppercase text-amber-700">Pre-order dishes</span>
-                                        <ul className="mt-1 space-y-1">
-                                            {selectedRes.preorderItems.map(item => (
-                                                <li key={item.menuItemID} className="text-xs text-slate-700">
-                                                    {item.quantity} × {item.itemName} · {(Number(item.unitPrice) * item.quantity).toLocaleString()} VND
-                                                    {item.note ? ` — ${item.note}` : ''}
-                                                </li>
-                                            ))}
-                                        </ul>
-                                        <p className="mt-2 text-[10px] font-semibold text-amber-800">
-                                            {selectedRes.preorderID ? 'Sent to kitchen after confirmation.' : 'Waiting for staff confirmation; not sent to kitchen.'}
-                                        </p>
-                                    </div>
-                                )}
-
                             </div>
 
                             {/* ACTIONS */}
@@ -455,28 +448,28 @@ export default function ReservationManagement() {
                                 <div className="grid grid-cols-2 gap-2">
                                     <button
                                         onClick={() => openEditReservation(selectedRes)}
-                                        disabled={!['Pending', 'Confirmed'].includes(selectedRes.status) || Boolean(selectedRes.preorderID)}
+                                        disabled={isSaving || !['Pending', 'Confirmed'].includes(selectedRes.status)}
                                         className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold uppercase text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
-                                        Edit Reservation
+                                        Edit / Assign Table on Map
                                     </button>
                                     <button
                                         onClick={() => handleUpdateStatus(selectedRes.id, 'Confirmed')}
-                                        disabled={selectedRes.status !== 'Pending'}
+                                        disabled={isSaving || selectedRes.status !== 'Pending'}
                                         className="py-2.5 bg-emerald-700 text-white font-bold text-xs uppercase rounded-xl hover:bg-emerald-800 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         Confirm
                                     </button>
                                     <button
                                         onClick={() => handleUpdateStatus(selectedRes.id, 'Seated')}
-                                        disabled={selectedRes.status !== 'Confirmed'}
+                                        disabled={isSaving || selectedRes.status !== 'Confirmed'}
                                         className="py-2.5 bg-indigo-700 text-white font-bold text-xs uppercase rounded-xl hover:bg-indigo-800 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         Seat Guests
                                     </button>
                                     <button
                                         onClick={() => handleUpdateStatus(selectedRes.id, 'Cancelled')}
-                                        disabled={!['Pending', 'Confirmed'].includes(selectedRes.status)}
+                                        disabled={isSaving || !['Pending', 'Confirmed'].includes(selectedRes.status)}
                                         className="col-span-2 py-2 bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs uppercase rounded-xl hover:bg-rose-100 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         Cancel Reservation
@@ -497,10 +490,10 @@ export default function ReservationManagement() {
 
             </div>
 
-            {/* CREATE RESERVATION MODAL */}
+            {/* CREATE / EDIT RESERVATION MODAL VỚI SƠ ĐỒ BÀN TRỰC QUAN */}
             {isCreateModalOpen && (
                 <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-stone-200">
+                    <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-stone-200">
                         <div className="flex justify-between items-center pb-3 border-b border-stone-200">
                             <h3 className="font-serif font-bold text-lg text-[#081126]">
                                 {editingReservation ? 'Edit Table Reservation' : 'New Table Reservation'}
@@ -514,20 +507,20 @@ export default function ReservationManagement() {
                                     {formError}
                                 </div>
                             )}
-                            <div>
-                                <label className="block font-bold text-slate-700 uppercase mb-1">Customer Name</label>
-                                <input
-                                    type="text"
-                                    required
-                                    maxLength={100}
-                                    placeholder="Full Name"
-                                    value={formRes.customerName}
-                                    onChange={e => setFormRes({ ...formRes, customerName: e.target.value })}
-                                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
-                                />
-                            </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block font-bold text-slate-700 uppercase mb-1">Customer Name</label>
+                                    <input
+                                        type="text"
+                                        required
+                                        maxLength={100}
+                                        placeholder="Full Name"
+                                        value={formRes.customerName}
+                                        onChange={e => setFormRes({ ...formRes, customerName: e.target.value })}
+                                        className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
+                                    />
+                                </div>
                                 <div>
                                     <label className="block font-bold text-slate-700 uppercase mb-1">Phone Number</label>
                                     <input
@@ -540,35 +533,31 @@ export default function ReservationManagement() {
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
                                     />
                                 </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                <div className="sm:col-span-2">
+                                    <label className="block font-bold text-slate-700 uppercase mb-1">Customer Email (Optional)</label>
+                                    <input
+                                        type="email"
+                                        value={formRes.email}
+                                        onChange={e => setFormRes({ ...formRes, email: e.target.value })}
+                                        placeholder="Walk-in guests do not need an account"
+                                        className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
+                                    />
+                                </div>
                                 <div>
-                                    <label className="block font-bold text-slate-700 uppercase mb-1">Guests Count</label>
+                                    <label className="block font-bold text-slate-700 uppercase mb-1">Guests</label>
                                     <input
                                         type="number"
                                         min="1"
                                         max="30"
                                         required
                                         value={formRes.guests}
-                                        onChange={e => setFormRes({ ...formRes, guests: e.target.value })}
+                                        onChange={e => setFormRes({ ...formRes, guests: e.target.value, tableID: '', tableName: '' })}
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
                                     />
                                 </div>
-                            </div>
-
-                            <div>
-                                <label className="block font-bold text-slate-700 uppercase mb-1">Customer Email (Optional)</label>
-                                <input
-                                    type="email"
-                                    value={formRes.email}
-                                    onChange={e => setFormRes({ ...formRes, email: e.target.value })}
-                                    placeholder="Walk-in guests do not need an account"
-                                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
-                                />
-                                <p className="mt-1 text-[11px] text-slate-500">
-                                    Reservations can be created for walk-in guests without an account. An existing customer account is linked automatically when its email matches.
-                                </p>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
                                 <div>
                                     <label className="block font-bold text-slate-700 uppercase mb-1">Date</label>
                                     <input
@@ -579,6 +568,9 @@ export default function ReservationManagement() {
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
                                     />
                                 </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                                 <div>
                                     <label className="block font-bold text-slate-700 uppercase mb-1">Time Slot</label>
                                     <input
@@ -589,63 +581,40 @@ export default function ReservationManagement() {
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs"
                                     />
                                 </div>
-                            </div>
-
-                            <div>
-                                <label className="block font-bold text-slate-700 uppercase mb-1">Assign Table (Optional)</label>
-                                <select
-                                    value={formRes.tableID}
-                                    onChange={e => setFormRes({ ...formRes, tableID: e.target.value })}
-                                    required={Object.values(preorderQuantities).some(quantity => Number(quantity) > 0)}
-                                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs font-bold"
-                                >
-                                    <option value="">Leave unassigned</option>
-                                    {tables.filter(table => table.capacity >= Number(formRes.guests)).map(table => (
-                                        <option key={table.tableID} value={table.tableID}>
-                                            {table.areaName} · {table.tableName} ({table.capacity} seats)
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-
-                            <div>
-                                <span className="block font-bold text-slate-700 uppercase mb-1">Pre-order dishes (Optional)</span>
-                                <div className="max-h-40 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
-                                    {menuItems.map(item => {
-                                        const id = item.menuItemID ?? item.MenuItemID;
-                                        const name = item.itemName ?? item.ItemName;
-                                        const price = Number(item.price ?? item.Price ?? 0);
-                                        const quantity = Number(preorderQuantities[id] || 0);
-                                        return (
-                                            <div key={id} className="flex items-center justify-between gap-3 text-xs">
-                                                <span className="min-w-0 flex-1 text-slate-700">
-                                                    {name} · {price.toLocaleString()} VND
-                                                </span>
-                                                <div className="flex items-center gap-2">
-                                                    <button type="button" aria-label={`Remove one ${name}`} disabled={!quantity}
-                                                        onClick={() => setPreorderQuantities(prev => ({ ...prev, [id]: Math.max(0, Number(prev[id] || 0) - 1) }))}
-                                                        className="h-7 w-7 rounded bg-white font-bold disabled:opacity-40">−</button>
-                                                    <span className="w-5 text-center font-semibold">{quantity}</span>
-                                                    <button type="button" aria-label={`Add one ${name}`}
-                                                        onClick={() => setPreorderQuantities(prev => ({ ...prev, [id]: Math.min(1000, Number(prev[id] || 0) + 1) }))}
-                                                        className="h-7 w-7 rounded bg-white font-bold">+</button>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                    {menuItems.length === 0 && <p className="text-xs text-slate-500">The menu is currently unavailable.</p>}
+                                <div className="pt-4">
+                                    {formRes.tableName ? (
+                                        <span className="inline-block rounded-xl bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-bold text-amber-900">
+                                            Selected: {formRes.tableName}
+                                        </span>
+                                    ) : (
+                                        <span className="text-xs text-slate-400 italic">No table selected (Unassigned)</span>
+                                    )}
                                 </div>
-                                <p className="mt-1 text-[10px] text-slate-500">
-                                    A table is required. Items are not sent to the kitchen until this reservation is confirmed.
-                                </p>
                             </div>
 
-                            <div className="flex justify-end gap-2 pt-3">
+                            {/* SƠ ĐỒ BÀN TRỰC QUAN */}
+                            <div>
+                                <label className="block font-bold text-slate-700 uppercase mb-1.5">Assign Table Visually</label>
+                                <TableVisualPicker
+                                    selectedTableId={formRes.tableID}
+                                    guests={Number(formRes.guests)}
+                                    bookedTableIds={bookedTableIdsForSelectedSlot}
+                                    selectedDateTime={formRes.date && formRes.time ? `${formRes.date}T${formRes.time}:00` : null}
+                                    allowUnassigned={true}
+                                    onSelectTable={(tbl) => setFormRes(prev => ({
+                                        ...prev,
+                                        tableID: tbl ? tbl.id : '',
+                                        tableName: tbl ? `${tbl.areaName} · ${tbl.name}` : '',
+                                    }))}
+                                />
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                                 <button type="button" onClick={() => {
                                     setIsCreateModalOpen(false);
                                     setEditingReservation(null);
-                                }} className="px-4 py-2 bg-slate-200 font-bold uppercase rounded-xl">Cancel</button>
-                                <button type="submit" disabled={isSaving} className="px-5 py-2 bg-[#081126] text-[#DCC8A8] font-bold uppercase rounded-xl hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+                                }} className="px-4 py-2.5 bg-slate-200 font-bold uppercase rounded-xl cursor-pointer">Cancel</button>
+                                <button type="submit" disabled={isSaving} className="px-5 py-2.5 bg-[#081126] text-[#DCC8A8] font-bold uppercase rounded-xl hover:bg-slate-800 cursor-pointer disabled:opacity-50">
                                     {isSaving ? 'Saving...' : editingReservation ? 'Update Reservation' : 'Save Reservation'}
                                 </button>
                             </div>

@@ -1,5 +1,5 @@
-using System.Security.Claims;
 using System.Data;
+using System.Security.Claims;
 using backend.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -11,16 +11,20 @@ using RestaurantAPI.Models.DTOs;
 namespace backend.Controllers;
 
 [ApiController]
-[Authorize(Roles = "Staff,Manager,Owner,Admin")]
+[Authorize(Roles = "Manager,Owner,Admin")]
 [Route("api/reservations")]
 public sealed class ReservationsController : ControllerBase
 {
+    private const int ReservationSlotHours = 2;
+
     private static readonly string[] ActiveReservationStatuses =
     [
+        "Pending",
+        "Confirmed",
+        "Arrived",
         "Chờ xác nhận",
         "Đã xác nhận",
-        "Pending",
-        "Confirmed"
+        "Đã đến"
     ];
 
     private readonly AppDbContext _context;
@@ -39,39 +43,25 @@ public sealed class ReservationsController : ControllerBase
             .Include(item => item.Customer)
             .Include(item => item.Table)
                 .ThenInclude(table => table!.Area)
-            .Include(item => item.Preorder)
-                .ThenInclude(preorder => preorder!.Items)
-                    .ThenInclude(preorderItem => preorderItem.MenuItem)
             .OrderByDescending(item => item.ReservationTime)
             .ToListAsync(cancellationToken);
 
         var records = reservations.Select(item => new ReservationManagementDto
-            {
-                ReservationID = item.ReservationID,
-                CustomerName = item.CustomerName,
-                CustomerPhone = item.CustomerPhone,
-                CustomerEmail = item.Customer?.Email,
-                ReservationTime = item.ReservationTime,
-                NumberOfGuests = item.NumberOfGuests,
-                TableID = item.TableID,
-                TableName = item.Table == null ? null : item.Table.TableName,
-                AreaName = item.Table == null || item.Table.Area == null ? null : item.Table.Area.AreaName,
-                Status = item.Status ?? "Pending",
-                CreatedAt = item.CreatedAt,
-                PreorderID = item.Preorder?.OrderID,
-                PreorderItems = item.Preorder?.Items.Select(preorderItem => new ReservationPreorderItemDto
-                {
-                    MenuItemID = preorderItem.MenuItemID,
-                    ItemName = preorderItem.MenuItem?.ItemName ?? string.Empty,
-                    Quantity = preorderItem.Quantity,
-                    UnitPrice = preorderItem.UnitPrice,
-                    Note = preorderItem.Note
-                }).ToList() ?? []
-            })
-            .ToList();
+        {
+            ReservationID = item.ReservationID,
+            CustomerName = item.CustomerName,
+            CustomerPhone = item.CustomerPhone,
+            CustomerEmail = item.Customer?.Email,
+            ReservationTime = item.ReservationTime,
+            NumberOfGuests = item.NumberOfGuests,
+            TableID = item.TableID,
+            TableName = item.Table?.TableName,
+            AreaName = item.Table?.Area?.AreaName,
+            Status = ToUiStatus(item.Status),
+            CreatedAt = item.CreatedAt,
+            PreorderItems = []
+        }).ToList();
 
-        foreach (var reservation in records)
-            reservation.Status = ToUiStatus(reservation.Status);
         return Ok(records);
     }
 
@@ -142,22 +132,26 @@ public sealed class ReservationsController : ControllerBase
                 return BadRequest(new { message = "The selected table does not exist or is unavailable." });
             if (table.Capacity < request.NumberOfGuests)
                 return BadRequest(new { message = "The selected table does not have enough seats for this reservation." });
-            if (string.Equals(table.Status, "Occupied", StringComparison.OrdinalIgnoreCase))
-                return Conflict(new { message = "The selected table is currently occupied." });
 
+            // Chỉ chặn Occupied nếu đặt trong vòng 2 tiếng kể từ hiện tại
+            if (request.ReservationTime <= now.AddHours(ReservationSlotHours) &&
+                string.Equals(table.Status, "Occupied", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { message = "The selected table is currently occupied." });
+            }
+
+            // Kiểm tra trùng khung giờ ±2 tiếng
+            var windowStart = request.ReservationTime.AddHours(-ReservationSlotHours);
+            var windowEnd = request.ReservationTime.AddHours(ReservationSlotHours);
             var tableIsBookedAtSameTime = await _context.Reservations.AnyAsync(item =>
                 item.TableID == table.TableID &&
-                item.ReservationTime == request.ReservationTime &&
+                item.ReservationTime > windowStart &&
+                item.ReservationTime < windowEnd &&
                 ActiveReservationStatuses.Contains(item.Status!), cancellationToken);
-            if (tableIsBookedAtSameTime)
-                return Conflict(new { message = "The selected table already has a reservation at this time." });
-        }
 
-        if (request.PreorderItems.Count > 0 && table == null)
-            return BadRequest(new { message = "Assign a table before placing a pre-order." });
-        var preorderMenuItems = await GetActivePreorderMenuItems(request.PreorderItems, cancellationToken);
-        if (preorderMenuItems.Error != null)
-            return BadRequest(new { message = preorderMenuItems.Error });
+            if (tableIsBookedAtSameTime)
+                return Conflict(new { message = "The selected table is already booked around this time." });
+        }
 
         var reservation = new Reservation
         {
@@ -173,19 +167,13 @@ public sealed class ReservationsController : ControllerBase
         };
 
         _context.Reservations.Add(reservation);
-        await _context.SaveChangesAsync(cancellationToken);
-
-        if (request.PreorderItems.Count > 0)
+        if (table != null &&
+            request.ReservationTime.Date == now.Date &&
+            string.Equals(table.Status, "Available", StringComparison.OrdinalIgnoreCase))
         {
-            _context.ReservationPreorders.Add(new ReservationPreorder
-            {
-                ReservationID = reservation.ReservationID,
-                CreatedAt = now,
-                Items = CreatePreorderItems(reservation.ReservationID, request.PreorderItems, preorderMenuItems.MenuItems)
-            });
-        }
-        if (table != null)
             table.Status = "Reserved";
+        }
+
         await _context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
@@ -202,14 +190,7 @@ public sealed class ReservationsController : ControllerBase
             AreaName = table?.Area?.AreaName,
             Status = "Pending",
             CreatedAt = reservation.CreatedAt,
-            PreorderItems = request.PreorderItems.Select(item => new ReservationPreorderItemDto
-            {
-                MenuItemID = item.MenuItemID,
-                ItemName = preorderMenuItems.MenuItems[item.MenuItemID].ItemName,
-                Quantity = item.Quantity,
-                UnitPrice = preorderMenuItems.MenuItems[item.MenuItemID].Price,
-                Note = item.Note
-            }).ToList()
+            PreorderItems = []
         });
     }
 
@@ -222,6 +203,7 @@ public sealed class ReservationsController : ControllerBase
         await using var transaction = await _context.Database.BeginTransactionAsync(
             IsolationLevel.Serializable,
             cancellationToken);
+
         var reservation = await _context.Reservations
             .Include(item => item.Table)
             .FirstOrDefaultAsync(item => item.ReservationID == id, cancellationToken);
@@ -234,10 +216,10 @@ public sealed class ReservationsController : ControllerBase
         var customerPhone = request.CustomerPhone.Trim();
         if (string.IsNullOrWhiteSpace(customerName) || string.IsNullOrWhiteSpace(customerPhone))
             return BadRequest(new { message = "Customer name and phone number are required." });
-        if (request.ReservationTime <= DateTime.Now)
+
+        var now = DateTime.Now;
+        if (request.ReservationTime <= now)
             return BadRequest(new { message = "Reservation time must be in the future." });
-        if (request.PreorderItems.Count > 0 && !request.TableID.HasValue)
-            return BadRequest(new { message = "Assign a table before placing a pre-order." });
 
         Customer? customer = null;
         if (!string.IsNullOrWhiteSpace(request.CustomerEmail))
@@ -259,30 +241,29 @@ public sealed class ReservationsController : ControllerBase
                 return BadRequest(new { message = "The selected table does not exist or is unavailable." });
             if (table.Capacity < request.NumberOfGuests)
                 return BadRequest(new { message = "The selected table does not have enough seats for this reservation." });
-            if (string.Equals(table.Status, "Occupied", StringComparison.OrdinalIgnoreCase))
-                return Conflict(new { message = "The selected table is currently occupied." });
 
+            if (request.ReservationTime <= now.AddHours(ReservationSlotHours) &&
+                string.Equals(table.Status, "Occupied", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { message = "The selected table is currently occupied." });
+            }
+
+            var windowStart = request.ReservationTime.AddHours(-ReservationSlotHours);
+            var windowEnd = request.ReservationTime.AddHours(ReservationSlotHours);
             var tableIsBookedAtSameTime = await _context.Reservations.AnyAsync(item =>
                 item.ReservationID != id &&
                 item.TableID == table.TableID &&
-                item.ReservationTime == request.ReservationTime &&
+                item.ReservationTime > windowStart &&
+                item.ReservationTime < windowEnd &&
                 ActiveReservationStatuses.Contains(item.Status!), cancellationToken);
+
             if (tableIsBookedAtSameTime)
-                return Conflict(new { message = "The selected table already has a reservation at this time." });
+                return Conflict(new { message = "The selected table is already booked around this time." });
         }
 
         var previousTable = reservation.Table;
-        var existingPreorder = await _context.ReservationPreorders
-            .Include(item => item.Items)
-            .FirstOrDefaultAsync(item => item.ReservationID == id, cancellationToken);
-        if (existingPreorder?.OrderID != null)
-            return BadRequest(new { message = "A reservation cannot be edited after its pre-order has been sent to the kitchen." });
 
-        var preorderMenuItems = await GetActivePreorderMenuItems(request.PreorderItems, cancellationToken);
-        if (preorderMenuItems.Error != null)
-            return BadRequest(new { message = preorderMenuItems.Error });
-
-        reservation.CustomerID = customer?.CustomerID;
+        reservation.CustomerID = customer?.CustomerID ?? reservation.CustomerID;
         reservation.CustomerName = customerName;
         reservation.CustomerPhone = customerPhone;
         reservation.ReservationTime = request.ReservationTime;
@@ -290,29 +271,17 @@ public sealed class ReservationsController : ControllerBase
         reservation.TableID = table?.TableID;
         reservation.Table = table;
 
-        if (existingPreorder != null && existingPreorder.OrderID == null)
+        if (table != null &&
+            request.ReservationTime.Date == now.Date &&
+            string.Equals(table.Status, "Available", StringComparison.OrdinalIgnoreCase))
         {
-            _context.ReservationPreorderItems.RemoveRange(existingPreorder.Items);
-            if (request.PreorderItems.Count == 0)
-                _context.ReservationPreorders.Remove(existingPreorder);
-            else
-                existingPreorder.Items = CreatePreorderItems(id, request.PreorderItems, preorderMenuItems.MenuItems);
-        }
-        else if (request.PreorderItems.Count > 0)
-        {
-            _context.ReservationPreorders.Add(new ReservationPreorder
-            {
-                ReservationID = id,
-                CreatedAt = DateTime.Now,
-                Items = CreatePreorderItems(id, request.PreorderItems, preorderMenuItems.MenuItems)
-            });
-        }
-        if (table != null)
             table.Status = "Reserved";
+        }
+
         await _context.SaveChangesAsync(cancellationToken);
 
         if (previousTable != null && previousTable.TableID != table?.TableID)
-            await ReleaseTableIfUnused(previousTable, DateTime.Now, cancellationToken);
+            await ReleaseTableIfUnused(previousTable, now, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
         return NoContent();
@@ -324,9 +293,18 @@ public sealed class ReservationsController : ControllerBase
         [FromBody] UpdateReservationStatusRequest request,
         CancellationToken cancellationToken)
     {
+        if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var employeeID) ||
+            !await _context.Employees.AnyAsync(
+                item => item.EmployeeID == employeeID && item.IsActive,
+                cancellationToken))
+        {
+            return Forbid();
+        }
+
         await using var transaction = await _context.Database.BeginTransactionAsync(
             IsolationLevel.Serializable,
             cancellationToken);
+
         var reservation = await _context.Reservations
             .Include(item => item.Table)
             .FirstOrDefaultAsync(item => item.ReservationID == id, cancellationToken);
@@ -337,60 +315,16 @@ public sealed class ReservationsController : ControllerBase
         {
             "confirmed" or "đã xác nhận" => "Confirmed",
             "seated" or "arrived" or "đã đến" => "Arrived",
+            "cancelled" or "canceled" or "đã hủy" => "Cancelled",
             _ => null
         };
         if (targetStatus == null)
-            return BadRequest(new { message = "Status must be Confirmed or Seated." });
+            return BadRequest(new { message = "Status must be Confirmed, Seated, or Cancelled." });
 
         if (targetStatus == "Confirmed" &&
             reservation.Status is not ("Chờ xác nhận" or "Pending"))
         {
             return BadRequest(new { message = "Only pending reservations can be confirmed." });
-        }
-
-        if (targetStatus == "Confirmed")
-        {
-            var preorder = await _context.ReservationPreorders
-                .Include(item => item.Items)
-                .FirstOrDefaultAsync(item => item.ReservationID == id, cancellationToken);
-            if (preorder is { Items.Count: > 0, OrderID: null })
-            {
-                if (reservation.TableID == null)
-                    return BadRequest(new { message = "Assign a table before confirming this pre-order." });
-                if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var employeeID) ||
-                    !await _context.Employees.AnyAsync(
-                        item => item.EmployeeID == employeeID && item.IsActive,
-                        cancellationToken))
-                {
-                    return Forbid();
-                }
-
-                var now = DateTime.Now;
-                var order = new Order
-                {
-                    EmployeeID = employeeID,
-                    OrderTime = now,
-                    Status = "Serving",
-                    OrderTables = [new OrderTable { TableID = reservation.TableID.Value }]
-                };
-                _context.Orders.Add(order);
-                await _context.SaveChangesAsync(cancellationToken);
-
-                foreach (var preorderItem in preorder.Items)
-                {
-                    _context.OrderDetails.Add(new OrderDetail
-                    {
-                        OrderID = order.OrderID,
-                        MenuItemID = preorderItem.MenuItemID,
-                        Quantity = preorderItem.Quantity,
-                        UnitPrice = preorderItem.UnitPrice,
-                        Note = preorderItem.Note,
-                        Status = "Chờ chế biến",
-                        OrderTime = now
-                    });
-                }
-                preorder.OrderID = order.OrderID;
-            }
         }
 
         if (targetStatus == "Arrived" &&
@@ -399,57 +333,50 @@ public sealed class ReservationsController : ControllerBase
             return BadRequest(new { message = "Only confirmed reservations can be marked as seated." });
         }
 
+        // Lưu EmployeeID của quản lý/nhân viên đã xác nhận
+        if (targetStatus == "Confirmed")
+        {
+            reservation.EmployeeID = employeeID;
+        }
+
         reservation.Status = targetStatus;
+
+        var now = DateTime.Now;
         if (reservation.Table != null)
-            reservation.Table.Status = targetStatus == "Arrived" ? "Occupied" : "Reserved";
+        {
+            if (targetStatus == "Arrived")
+            {
+                reservation.Table.Status = "Occupied";
+            }
+            else if (targetStatus == "Confirmed" &&
+                     reservation.ReservationTime.Date == now.Date &&
+                     string.Equals(reservation.Table.Status, "Available", StringComparison.OrdinalIgnoreCase))
+            {
+                reservation.Table.Status = "Reserved";
+            }
+            else if (targetStatus == "Cancelled")
+            {
+                await ReleaseTableIfUnused(reservation.Table, now, cancellationToken);
+            }
+        }
 
         await _context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
-    private async Task<(Dictionary<int, MenuItem> MenuItems, string? Error)> GetActivePreorderMenuItems(
-        List<ReservationPreorderItemRequest> requestedItems,
-        CancellationToken cancellationToken)
-    {
-        if (requestedItems.Any(item => item.MenuItemID <= 0 || item.Quantity is < 1 or > 1000))
-            return ([], "Pre-order items must have a valid menu item and quantity between 1 and 1000.");
-
-        var itemIds = requestedItems.Select(item => item.MenuItemID).Distinct().ToList();
-        if (itemIds.Count != requestedItems.Count)
-            return ([], "Each pre-order menu item can only appear once.");
-
-        var menuItems = await _context.MenuItems
-            .Where(item => itemIds.Contains(item.MenuItemID) && item.IsActive)
-            .ToDictionaryAsync(item => item.MenuItemID, cancellationToken);
-        if (menuItems.Count != itemIds.Count)
-            return ([], "One or more pre-order menu items do not exist or are inactive.");
-
-        return (menuItems, null);
-    }
-
-    private static List<ReservationPreorderItem> CreatePreorderItems(
-        int reservationID,
-        List<ReservationPreorderItemRequest> requestedItems,
-        IReadOnlyDictionary<int, MenuItem> menuItems) =>
-        requestedItems.Select(item => new ReservationPreorderItem
-        {
-            ReservationID = reservationID,
-            MenuItemID = item.MenuItemID,
-            Quantity = item.Quantity,
-            UnitPrice = menuItems[item.MenuItemID].Price,
-            Note = string.IsNullOrWhiteSpace(item.Note) ? null : item.Note.Trim()
-        }).ToList();
-
     private async Task ReleaseTableIfUnused(Table table, DateTime now, CancellationToken cancellationToken)
     {
         if (!string.Equals(table.Status, "Reserved", StringComparison.OrdinalIgnoreCase))
             return;
 
-        var hasUpcomingReservation = await _context.Reservations.AnyAsync(item =>
+        var tomorrow = now.Date.AddDays(1);
+        var hasTodayReservation = await _context.Reservations.AnyAsync(item =>
             item.TableID == table.TableID &&
             item.ReservationTime >= now &&
+            item.ReservationTime < tomorrow &&
             ActiveReservationStatuses.Contains(item.Status!), cancellationToken);
+
         var hasActiveOrder = await _context.Orders.AnyAsync(order =>
             order.OrderTables.Any(orderTable => orderTable.TableID == table.TableID) &&
             order.Status != "Completed" &&
@@ -457,7 +384,7 @@ public sealed class ReservationsController : ControllerBase
             order.Status != "Đã hoàn thành" &&
             order.Status != "Đã hủy", cancellationToken);
 
-        if (!hasUpcomingReservation && !hasActiveOrder)
+        if (!hasTodayReservation && !hasActiveOrder)
             table.Status = "Available";
     }
 

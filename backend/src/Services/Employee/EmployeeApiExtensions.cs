@@ -72,7 +72,6 @@ namespace backend.src.Services.Employee
                             }
                             else
                             {
-                                // 👉 KHỚP 100% VỚI DATABASE MỚI: e.AccountID = a.AccountID
                                 const string employeeSql = """
                                     SELECT r.RoleName, e.DepartmentID, d.DepartmentName
                                     FROM dbo.Employees e
@@ -257,7 +256,7 @@ namespace backend.src.Services.Employee
                 return Results.NotFound(new { message = "Item not found or already changed status." });
             });
 
-            // 3. LOGIN API (HỖ TRỢ ĐĂNG NHẬP CẢ NHÂN VIÊN VÀ KHÁCH HÀNG)
+            // 3. LOGIN API (HỖ TRỢ ĐĂNG NHẬP CẢ NHÂN VIÊN VÀ KHÁCH HÀNG + TRẢ ĐỦ employeeId / customerId)
             app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context, CancellationToken cancellationToken) =>
             {
                 if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
@@ -275,7 +274,8 @@ namespace backend.src.Services.Employee
                         LEFT JOIN dbo.Departments d ON d.DepartmentID = e.DepartmentID
                         LEFT JOIN dbo.Customers c ON c.AccountID = a.AccountID
                         WHERE (a.Username = @Username OR e.Email = @Username OR c.Email = @Username)
-                          AND a.IsActive = 1;
+                          AND a.IsActive = 1
+                          AND (a.AccountType = 'Customer' OR e.IsActive = 1);
                         """;
 
                     await using var connection = new SqlConnection(connectionString);
@@ -349,7 +349,8 @@ namespace backend.src.Services.Employee
 
                     return Results.Ok(new
                     {
-                        employeeId = targetId,
+                        employeeId = accountType == "Customer" ? (int?)null : targetId,
+                        customerId = accountType == "Customer" ? targetId : (int?)null,
                         username,
                         fullName,
                         email,
@@ -367,20 +368,25 @@ namespace backend.src.Services.Employee
                 }
             });
 
-            // 4. API AUTH ME & LOGOUT
+            // 4. API AUTH ME & LOGOUT (ĐÃ BỔ SUNG customerId)
             app.MapGet("/api/auth/me", (HttpContext context) =>
             {
                 var user = context.User;
                 if (user.Identity?.IsAuthenticated != true) return Results.Unauthorized();
+                if (!int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var targetId))
+                    return Results.Unauthorized();
+
+                var accountType = user.FindFirstValue("accountType") ?? "Employee";
                 return Results.Ok(new
                 {
-                    employeeId = int.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!),
+                    employeeId = accountType == "Customer" ? (int?)null : targetId,
+                    customerId = accountType == "Customer" ? targetId : (int?)null,
                     username = user.Identity.Name,
                     fullName = user.FindFirstValue("fullName"),
                     email = user.FindFirstValue(ClaimTypes.Email),
                     phone = user.FindFirstValue("phone"),
                     roleName = user.FindFirstValue(ClaimTypes.Role),
-                    accountType = user.FindFirstValue("accountType"),
+                    accountType,
                     departmentId = int.TryParse(user.FindFirstValue("departmentId"), out var departmentId) ? departmentId : (int?)null,
                     departmentName = user.FindFirstValue("departmentName")
                 });
@@ -473,7 +479,7 @@ namespace backend.src.Services.Employee
                     : Results.NotFound();
             });
 
-            // ĐÁNH DẤU TẤT CẢ MÓN ĐÃ LÊN HẾT (FIX LỖI 404)
+            // ĐÁNH DẤU TẤT CẢ MÓN ĐÃ LÊN HẾT
             app.MapPost("/api/serving/orders/{id:int}/mark-all-served", async (int id, CancellationToken cancellationToken) =>
             {
                 const string sql = """
@@ -491,44 +497,44 @@ namespace backend.src.Services.Employee
                 return Results.NoContent();
             });
 
-            // HOÀN TẤT PHỤC VỤ BÀN (CHUYỂN ĐƠN SANG 'Pending' CHỜ THU NGÂN TÍNH TIỀN)
+            // HOÀN TẤT PHỤC VỤ BÀN
             app.MapPost("/api/serving/orders/{id:int}/complete", async (int id, CancellationToken cancellationToken) =>
             {
                 const string sql = """
-        UPDATE dbo.OrderDetails
-        SET Status = 'Served'
-        WHERE OrderID = @OrderID AND Status <> 'Cancelled';
+                    UPDATE dbo.OrderDetails
+                    SET Status = 'Served'
+                    WHERE OrderID = @OrderID AND Status <> 'Cancelled';
 
-        IF EXISTS (
-            SELECT 1 FROM dbo.OrderDetails
-            WHERE OrderID = @OrderID AND Status <> 'Cancelled'
-        )
-        BEGIN
-            UPDATE dbo.Orders
-            SET Status = 'Pending'
-            WHERE OrderID = @OrderID AND Status <> 'Cancelled';
-        END
-        ELSE
-        BEGIN
-            UPDATE dbo.Orders
-            SET Status = 'Cancelled'
-            WHERE OrderID = @OrderID;
+                    IF EXISTS (
+                        SELECT 1 FROM dbo.OrderDetails
+                        WHERE OrderID = @OrderID AND Status <> 'Cancelled'
+                    )
+                    BEGIN
+                        UPDATE dbo.Orders
+                        SET Status = 'Pending'
+                        WHERE OrderID = @OrderID AND Status <> 'Cancelled';
+                    END
+                    ELSE
+                    BEGIN
+                        UPDATE dbo.Orders
+                        SET Status = 'Cancelled'
+                        WHERE OrderID = @OrderID;
 
-            UPDATE t
-            SET t.Status = 'Available'
-            FROM dbo.Tables t
-            INNER JOIN dbo.OrderTables ot ON ot.TableID = t.TableID
-            WHERE ot.OrderID = @OrderID
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM dbo.OrderTables ot2
-                  INNER JOIN dbo.Orders o2 ON o2.OrderID = ot2.OrderID
-                  WHERE ot2.TableID = t.TableID
-                    AND o2.OrderID <> @OrderID
-                    AND o2.Status IN ('Serving', 'Pending')
-              );
-        END
-        """;
+                        UPDATE t
+                        SET t.Status = 'Available'
+                        FROM dbo.Tables t
+                        INNER JOIN dbo.OrderTables ot ON ot.TableID = t.TableID
+                        WHERE ot.OrderID = @OrderID
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM dbo.OrderTables ot2
+                              INNER JOIN dbo.Orders o2 ON o2.OrderID = ot2.OrderID
+                              WHERE ot2.TableID = t.TableID
+                                AND o2.OrderID <> @OrderID
+                                AND o2.Status IN ('Serving', 'Pending')
+                          );
+                    END
+                    """;
 
                 await using var connection = new SqlConnection(connectionString);
                 await connection.OpenAsync(cancellationToken);

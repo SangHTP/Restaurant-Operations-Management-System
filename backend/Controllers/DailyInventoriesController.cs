@@ -1,11 +1,13 @@
 ﻿using backend.database;
 using backend.Models;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 namespace backend.Controllers
 {
     [ApiController]
+    [Authorize]
     [Route("api/daily-inventories")]
     public class DailyInventoriesController : ControllerBase
     {
@@ -17,7 +19,9 @@ namespace backend.Controllers
         }
 
         // GET: /api/daily-inventories?date=2026-10-29
+        // Cho phép cả Kitchen xem số lượng món trong ngày
         [HttpGet]
+        [Authorize(Roles = "Owner,Admin,Manager,Kitchen,Staff")]
         public async Task<IActionResult> GetDailyInventories(
             [FromQuery] DateTime? date)
         {
@@ -46,9 +50,9 @@ namespace backend.Controllers
         }
 
         // POST: /api/daily-inventories
-        // The client only needs to send MenuItemID, Date and InitialQuantity.
-        // RemainingQuantity is always initialized from InitialQuantity.
+        // Chỉ Owner, Admin, Manager được tạo mới (Kitchen bị chặn 403)
         [HttpPost]
+        [Authorize(Roles = "Owner,Admin,Manager")]
         public async Task<IActionResult> CreateDailyInventory(
             [FromBody] DailyInventory request)
         {
@@ -123,8 +127,9 @@ namespace backend.Controllers
         }
 
         // PUT: /api/daily-inventories/1
-        // Only InitialQuantity is editable. Preserve the amount already used.
+        // Chỉ Owner, Admin, Manager được chỉnh sửa (Kitchen bị chặn 403)
         [HttpPut("{id:int}")]
+        [Authorize(Roles = "Owner,Admin,Manager")]
         public async Task<IActionResult> UpdateDailyInventory(
             int id,
             [FromBody] DailyInventory request)
@@ -148,8 +153,6 @@ namespace backend.Controllers
                 });
             }
 
-            // Example: initial 50, remaining 35 means 15 portions were used.
-            // If initial changes to 60, remaining becomes 45.
             var usedQuantity = inventory.InitialQuantity - inventory.RemainingQuantity;
 
             if (request.InitialQuantity < usedQuantity)

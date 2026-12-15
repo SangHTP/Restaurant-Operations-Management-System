@@ -91,8 +91,9 @@ export const employeeApi = {
     cancelShiftRegistration: (id) => request(`/shift-registrations/${encodeURIComponent(id)}`, {
         method: 'DELETE',
     }),
-    reviewShiftRegistration: (id, status) => request(`/shift-registrations/${encodeURIComponent(id)}/review`, {
+    reviewShiftRegistration: (id, status, areaId = null) => request(`/shift-registrations/${encodeURIComponent(id)}/review`, {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, areaId }),
     }),
+    getShiftAreas: () => request('/shift-areas'),
 };

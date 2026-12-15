@@ -1,7 +1,7 @@
-﻿
-using backend.database;
+﻿using backend.database;
 using backend.Models;
 using backend.Models.DTOs;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,7 +18,8 @@ namespace backend.Controllers
             _context = context;
         }
 
-        // GET: api/menu-items
+        // GET: api/menu-items (Công khai cho khách và tất cả nhân viên xem)
+        [AllowAnonymous]
         [HttpGet]
         public async Task<ActionResult<IEnumerable<MenuItemListDto>>> GetAll()
         {
@@ -43,7 +44,8 @@ namespace backend.Controllers
             return Ok(menuItems);
         }
 
-        // GET: api/menu-items/5
+        // GET: api/menu-items/5 (Công khai)
+        [AllowAnonymous]
         [HttpGet("{id:int}")]
         public async Task<ActionResult<MenuItemListDto>> GetById(int id)
         {
@@ -73,7 +75,8 @@ namespace backend.Controllers
             return Ok(menuItem);
         }
 
-        // POST: api/menu-items
+        // POST: api/menu-items (Chỉ Owner, Admin, Manager được tạo món)
+        [Authorize(Roles = "Owner,Admin,Manager")]
         [HttpPost]
         public async Task<ActionResult<MenuItemListDto>> Create(
             [FromBody] MenuItemCreateRequest request)
@@ -143,7 +146,8 @@ namespace backend.Controllers
                 result);
         }
 
-        // PUT: api/menu-items/5
+        // PUT: api/menu-items/5 (Chỉ Owner, Admin, Manager được sửa món)
+        [Authorize(Roles = "Owner,Admin,Manager")]
         [HttpPut("{id:int}")]
         public async Task<ActionResult<MenuItemListDto>> Update(
             int id,
@@ -202,7 +206,8 @@ namespace backend.Controllers
             });
         }
 
-        // PATCH: api/menu-items/5/status
+        // PATCH: api/menu-items/5/status (Chỉ Owner, Admin, Manager)
+        [Authorize(Roles = "Owner,Admin,Manager")]
         [HttpPatch("{id:int}/status")]
         public async Task<IActionResult> UpdateStatus(
             int id,
@@ -230,7 +235,8 @@ namespace backend.Controllers
             });
         }
 
-        // DELETE: api/menu-items/5
+        // DELETE: api/menu-items/5 (Chỉ Owner, Admin, Manager)
+        [Authorize(Roles = "Owner,Admin,Manager")]
         [HttpDelete("{id:int}")]
         public async Task<IActionResult> Delete(int id)
         {
@@ -263,30 +269,20 @@ namespace backend.Controllers
     public class MenuItemCreateRequest
     {
         public int CategoryID { get; set; }
-
         public string ItemName { get; set; } = string.Empty;
-
         public decimal Price { get; set; }
-
         public string? Description { get; set; }
-
         public string? ImageUrl { get; set; }
-
         public bool IsActive { get; set; } = true;
     }
 
     public class MenuItemUpdateRequest
     {
         public int CategoryID { get; set; }
-
         public string ItemName { get; set; } = string.Empty;
-
         public decimal Price { get; set; }
-
         public string? Description { get; set; }
-
         public string? ImageUrl { get; set; }
-
         public bool IsActive { get; set; } = true;
     }
 

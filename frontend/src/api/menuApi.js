@@ -1,4 +1,3 @@
-
 const API_BASE_URL =
     import.meta.env.VITE_API_BASE_URL || 'http://localhost:5249/api';
 
@@ -28,7 +27,9 @@ async function readResponse(response) {
 // GET: Lấy danh sách danh mục
 export async function getCategories() {
     const data = await readResponse(
-        await fetch(`${API_BASE_URL}/categories`)
+        await fetch(`${API_BASE_URL}/categories`, {
+            credentials: 'include',
+        })
     );
 
     if (Array.isArray(data)) return data;
@@ -43,6 +44,7 @@ export async function createCategory(categoryName) {
     return readResponse(
         await fetch(`${API_BASE_URL}/categories`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json; charset=utf-8',
             },
@@ -58,6 +60,7 @@ export async function updateCategory(categoryId, categoryName) {
     return readResponse(
         await fetch(`${API_BASE_URL}/categories/${categoryId}`, {
             method: 'PUT',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json; charset=utf-8',
             },
@@ -73,6 +76,7 @@ export async function deleteCategory(categoryId) {
     return readResponse(
         await fetch(`${API_BASE_URL}/categories/${categoryId}`, {
             method: 'DELETE',
+            credentials: 'include',
         })
     );
 }
@@ -80,7 +84,9 @@ export async function deleteCategory(categoryId) {
 // GET: Lấy danh sách món ăn từ Backend API
 export async function getMenuItems() {
     const data = await readResponse(
-        await fetch(`${API_BASE_URL}/menu-items`)
+        await fetch(`${API_BASE_URL}/menu-items`, {
+            credentials: 'include',
+        })
     );
 
     if (Array.isArray(data)) return data;
@@ -90,21 +96,18 @@ export async function getMenuItems() {
     return [];
 }
 
-/**
- * Các hàm API món ăn.
- * Những route POST/PUT/DELETE bên dưới cần khớp với controller backend.
- */
-
 // GET: Xem chi tiết món ăn
 export async function getMenuItemById(menuItemId) {
     return readResponse(
-        await fetch(`${API_BASE_URL}/menu-items/${menuItemId}`)
+        await fetch(`${API_BASE_URL}/menu-items/${menuItemId}`, {
+            credentials: 'include',
+        })
     );
 }
 
 // POST: Tạo món ăn
 export async function createMenuItem(food) {
-    const categoryID = Number(food.categoryID);
+    const categoryID = Number(food.categoryID ?? food.categoryId);
     const price = Number(food.price);
 
     if (!Number.isInteger(categoryID) || categoryID <= 0) {
@@ -124,11 +127,10 @@ export async function createMenuItem(food) {
         isActive: Boolean(food.active),
     };
 
-    console.log('Create menu item payload:', payload);
-
     return readResponse(
         await fetch(`${API_BASE_URL}/menu-items`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
             },
@@ -142,12 +144,13 @@ export async function updateMenuItem(menuItemId, food) {
     return readResponse(
         await fetch(`${API_BASE_URL}/menu-items/${menuItemId}`, {
             method: 'PUT',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json; charset=utf-8',
             },
             body: JSON.stringify({
                 menuItemID: Number(menuItemId),
-                categoryID: Number(food.categoryId),
+                categoryID: Number(food.categoryID ?? food.categoryId),
                 itemName: food.name.trim(),
                 price: Number(food.price),
                 description: food.description?.trim() || null,
@@ -163,6 +166,7 @@ export async function setMenuItemActive(menuItemId, isActive) {
     return readResponse(
         await fetch(`${API_BASE_URL}/menu-items/${menuItemId}/status`, {
             method: 'PATCH',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json; charset=utf-8',
             },
@@ -176,6 +180,7 @@ export async function deleteMenuItem(menuItemId) {
     return readResponse(
         await fetch(`${API_BASE_URL}/menu-items/${menuItemId}`, {
             method: 'DELETE',
+            credentials: 'include',
         })
     );
 }
