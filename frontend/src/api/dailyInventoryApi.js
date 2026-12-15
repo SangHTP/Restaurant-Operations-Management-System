@@ -1,5 +1,4 @@
-﻿
-const API_BASE_URL =
+﻿const API_BASE_URL =
     import.meta.env.VITE_API_BASE_URL || 'http://localhost:5249/api';
 
 async function readResponse(response) {
@@ -32,7 +31,9 @@ export async function getDailyInventories(date) {
         : '';
 
     const data = await readResponse(
-        await fetch(`${API_BASE_URL}/daily-inventories${query}`)
+        await fetch(`${API_BASE_URL}/daily-inventories${query}`, {
+            credentials: 'include',
+        })
     );
 
     if (Array.isArray(data)) return data;
@@ -46,6 +47,7 @@ export async function createDailyInventory(inventory) {
     return readResponse(
         await fetch(`${API_BASE_URL}/daily-inventories`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json; charset=utf-8'
             },
@@ -64,6 +66,7 @@ export async function updateDailyInventory(id, inventory) {
     return readResponse(
         await fetch(`${API_BASE_URL}/daily-inventories/${id}`, {
             method: 'PUT',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json; charset=utf-8'
             },

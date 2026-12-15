@@ -15,6 +15,12 @@ const RESTAURANT_PAYMENT_CONFIG = {
     momoPhone: '0373719399',
 };
 
+const isOrderPayable = (order) => {
+    if (!order) return false;
+    const normalizedStatus = String(order.status || '').trim().toLowerCase();
+    return normalizedStatus === 'pending' || normalizedStatus === 'served';
+};
+
 export default function BillingPayment() {
     const navigate = useNavigate();
     const { currentUser } = useAuth();
@@ -25,11 +31,11 @@ export default function BillingPayment() {
 
     const [selectedOrder, setSelectedOrder] = useState(null);
 
-    // STATE CHO PHẦN BILL DETAIL
+    // Bill Detail Modal State
     const [selectedBillDetail, setSelectedBillDetail] = useState(null);
     const [showDetailModal, setShowDetailModal] = useState(false);
 
-    // Thanh toán
+    // Payment State
     const [paymentMethod, setPaymentMethod] = useState('VietQR');
     const [cashGiven, setCashGiven] = useState('');
     const [promoCode, setPromoCode] = useState('');
@@ -67,7 +73,7 @@ export default function BillingPayment() {
                 setPaidBills(dataPaid);
             }
         } catch (error) {
-            showToast('Lỗi tải dữ liệu: ' + error.message, 'error');
+            showToast('Failed to load data: ' + error.message, 'error');
         } finally {
             setLoading(false);
         }
@@ -80,15 +86,16 @@ export default function BillingPayment() {
     const handleOpenBillDetail = async (billId) => {
         try {
             const res = await fetch(`${API_BILL_URL}/${billId}`);
-            if (!res.ok) throw new Error('Không thể tải chi tiết hóa đơn');
+            if (!res.ok) throw new Error('Unable to load bill details.');
             const data = await res.json();
             setSelectedBillDetail(data);
-            setShowDetailModal(true); 
+            setShowDetailModal(true);
         } catch (error) {
             showToast(error.message, 'error');
         }
     };
 
+    const canPaySelectedOrder = isOrderPayable(selectedOrder);
     const subtotal = selectedOrder ? Number(selectedOrder.subTotal || 0) : 0;
     const discountAmount = appliedPromo ? Number(appliedPromo.discountAmount || 0) : 0;
     const taxableAmount = Math.max(0, subtotal - discountAmount);
@@ -98,7 +105,7 @@ export default function BillingPayment() {
 
     const handleApplyPromo = async () => {
         if (!promoCode.trim()) {
-            showToast('Vui lòng nhập mã khuyến mãi!', 'error');
+            showToast('Please enter a promotion code!', 'error');
             return;
         }
 
@@ -113,10 +120,13 @@ export default function BillingPayment() {
             });
 
             const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Mã không hợp lệ');
+            if (!res.ok) throw new Error(data.message || 'Invalid promotion code.');
 
             setAppliedPromo(data);
-            showToast(`Áp dụng thành công mã ${data.code}: Giảm ${Number(data.discountAmount).toLocaleString('vi-VN')} đ`, 'success');
+            showToast(
+                `Promotion code ${data.code} applied: Discount ${Number(data.discountAmount).toLocaleString('vi-VN')} VND`,
+                'success'
+            );
         } catch (error) {
             setAppliedPromo(null);
             showToast(error.message, 'error');
@@ -149,14 +159,27 @@ export default function BillingPayment() {
     const handleProcessPayment = async (e) => {
         e.preventDefault();
 
+        if (!selectedOrder) {
+            showToast('Please select an order before processing payment.', 'error');
+            return;
+        }
+
+        if (!isOrderPayable(selectedOrder)) {
+            showToast(
+                `Payment denied: Order #${selectedOrder.orderID} cannot be paid yet (Current status: ${selectedOrder.status}).`,
+                'error'
+            );
+            return;
+        }
+
         const employeeID = Number(currentUser?.employeeId);
         if (!Number.isInteger(employeeID) || employeeID <= 0) {
-            showToast('Vui lòng đăng nhập bằng tài khoản nhân viên trước khi thanh toán.', 'error');
+            showToast('Please log in with an employee account before processing payment.', 'error');
             return;
         }
 
         if (paymentMethod === 'Cash' && Number(cashGiven) < grandTotal) {
-            showToast('Số tiền khách đưa chưa đủ để thanh toán!', 'error');
+            showToast('Cash received is insufficient to complete the payment!', 'error');
             return;
         }
 
@@ -176,9 +199,9 @@ export default function BillingPayment() {
             });
 
             const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Thanh toán thất bại');
+            if (!res.ok) throw new Error(data.message || 'Payment processing failed.');
 
-            showToast(`Đã thanh toán thành công qua ${paymentMethod}!`, 'success');
+            showToast(`Payment completed successfully via ${paymentMethod}!`, 'success');
 
             setReceiptData({
                 billID: data.billID,
@@ -226,7 +249,7 @@ export default function BillingPayment() {
                         Billing & Payment Processing
                     </h1>
                     <p className="text-xs text-[#8995AD] mt-1.5">
-                        Quản lý hóa đơn, xem chi tiết món ăn, áp dụng khuyến mãi và thanh toán tự động.
+                        Manage invoices, review ordered items, apply promotions, and process automated payments.
                     </p>
                 </div>
 
@@ -236,14 +259,14 @@ export default function BillingPayment() {
                         className={`px-4 py-2 rounded-xl text-xs font-bold uppercase transition cursor-pointer ${activeTab === 'pending' ? 'bg-[#DCC8A8] text-[#081126] shadow-lg' : 'text-slate-300 hover:text-white'
                             }`}
                     >
-                        Chờ thanh toán ({pendingOrders.length})
+                        Pending Payment ({pendingOrders.length})
                     </button>
                     <button
                         onClick={() => setActiveTab('paid')}
                         className={`px-4 py-2 rounded-xl text-xs font-bold uppercase transition cursor-pointer ${activeTab === 'paid' ? 'bg-[#DCC8A8] text-[#081126] shadow-lg' : 'text-slate-300 hover:text-white'
                             }`}
                     >
-                        Đã xuất hóa đơn ({paidBills.length})
+                        Paid Bills ({paidBills.length})
                     </button>
                 </div>
             </div>
@@ -254,46 +277,57 @@ export default function BillingPayment() {
                     <div>
                         <div className="p-5 border-b border-slate-100 bg-slate-50 flex justify-between items-center">
                             <h2 className="font-serif font-bold text-[#081126]">
-                                {activeTab === 'pending' ? 'Bàn chờ lập hóa đơn' : 'Lịch sử hóa đơn đã thanh toán'}
+                                {activeTab === 'pending' ? 'Orders Awaiting Payment' : 'Paid Invoice History'}
                             </h2>
                             <span className="text-xs font-bold text-slate-400">
-                                {activeTab === 'pending' ? `${pendingOrders.length} đơn` : `${paidBills.length} hóa đơn`}
+                                {activeTab === 'pending' ? `${pendingOrders.length} orders` : `${paidBills.length} bills`}
                             </span>
                         </div>
 
-                        {loading && <div className="text-center py-12 text-slate-400 text-xs">Đang tải dữ liệu...</div>}
+                        {loading && <div className="text-center py-12 text-slate-400 text-xs">Loading data...</div>}
 
                         {activeTab === 'pending' && !loading && (
                             <div className="divide-y divide-slate-100">
                                 {pendingOrders.length === 0 ? (
-                                    <div className="text-center py-16 text-slate-400 text-xs">Hiện không có bàn nào đang chờ thanh toán.</div>
+                                    <div className="text-center py-16 text-slate-400 text-xs">No tables are currently awaiting payment.</div>
                                 ) : (
-                                    pendingOrders.map(order => (
-                                        <div
-                                            key={order.orderID}
-                                            onClick={() => { setSelectedOrder(order); setAppliedPromo(null); setPromoCode(''); }}
-                                            className={`p-5 hover:bg-slate-50 transition cursor-pointer flex justify-between items-center ${selectedOrder?.orderID === order.orderID ? 'bg-amber-50/60 border-l-4 border-[#081126]' : ''
-                                                }`}
-                                        >
-                                            <div>
-                                                <div className="flex items-center gap-2">
-                                                    <span className="font-mono text-xs font-black text-slate-800">Order #{order.orderID}</span>
-                                                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full border bg-amber-100 text-amber-800 border-amber-300">
-                                                        ● {order.status}
-                                                    </span>
+                                    pendingOrders.map(order => {
+                                        const payable = isOrderPayable(order);
+                                        return (
+                                            <div
+                                                key={order.orderID}
+                                                onClick={() => { setSelectedOrder(order); setAppliedPromo(null); setPromoCode(''); }}
+                                                className={`p-5 hover:bg-slate-50 transition cursor-pointer flex justify-between items-center ${selectedOrder?.orderID === order.orderID ? 'bg-amber-50/60 border-l-4 border-[#081126]' : ''
+                                                    }`}
+                                            >
+                                                <div>
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        <span className="font-mono text-xs font-black text-slate-800">Order #{order.orderID}</span>
+                                                        <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${payable
+                                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                            : 'bg-amber-100 text-amber-800 border-amber-300'
+                                                            }`}>
+                                                            ● {order.status}
+                                                        </span>
+                                                        {!payable && (
+                                                            <span className="text-[10px] font-bold text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                                                                Not served yet
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <h3 className="font-serif font-bold text-slate-900 text-base mt-1">{order.tableName}</h3>
+                                                    <span className="text-xs text-slate-400">{new Date(order.orderTime).toLocaleString('vi-VN')}</span>
                                                 </div>
-                                                <h3 className="font-serif font-bold text-slate-900 text-base mt-1">{order.tableName}</h3>
-                                                <span className="text-xs text-slate-400">{new Date(order.orderTime).toLocaleString('vi-VN')}</span>
-                                            </div>
 
-                                            <div className="text-right">
-                                                <span className="text-base font-black text-[#081126] block">
-                                                    {Number(order.subTotal).toLocaleString('vi-VN')} đ
-                                                </span>
-                                                <span className="text-[10px] text-slate-400 uppercase font-bold">{order.items?.length || 0} món</span>
+                                                <div className="text-right">
+                                                    <span className="text-base font-black text-[#081126] block">
+                                                        {Number(order.subTotal).toLocaleString('vi-VN')} VND
+                                                    </span>
+                                                    <span className="text-[10px] text-slate-400 uppercase font-bold">{order.items?.length || 0} items</span>
+                                                </div>
                                             </div>
-                                        </div>
-                                    ))
+                                        );
+                                    })
                                 )}
                             </div>
                         )}
@@ -301,7 +335,7 @@ export default function BillingPayment() {
                         {activeTab === 'paid' && !loading && (
                             <div className="divide-y divide-slate-100">
                                 {paidBills.length === 0 ? (
-                                    <div className="text-center py-16 text-slate-400 text-xs">Chưa có hóa đơn nào được lưu.</div>
+                                    <div className="text-center py-16 text-slate-400 text-xs">No paid bills have been recorded yet.</div>
                                 ) : (
                                     paidBills.map(bill => (
                                         <div key={bill.billID} className="p-5 hover:bg-slate-50 transition flex justify-between items-center">
@@ -309,7 +343,7 @@ export default function BillingPayment() {
                                                 <div className="flex items-center gap-2">
                                                     <span className="font-mono text-xs font-black text-slate-800">HD-{String(bill.billID).padStart(4, '0')}</span>
                                                     <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full border bg-emerald-100 text-emerald-800 border-emerald-300">
-                                                        ● Đã thanh toán
+                                                        ● Paid
                                                     </span>
                                                     {bill.promotionCode && (
                                                         <span className="text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md">
@@ -317,23 +351,23 @@ export default function BillingPayment() {
                                                         </span>
                                                     )}
                                                 </div>
-                                                <h3 className="font-serif font-bold text-slate-900 text-sm mt-1">Đơn hàng #{bill.orderID}</h3>
+                                                <h3 className="font-serif font-bold text-slate-900 text-sm mt-1">Order #{bill.orderID}</h3>
                                                 <span className="text-xs text-slate-400">{new Date(bill.createdAt).toLocaleString('vi-VN')}</span>
                                             </div>
 
                                             <div className="flex items-center gap-3">
                                                 <div className="text-right">
                                                     <span className="text-base font-black text-emerald-700 block">
-                                                        {Number(bill.finalAmount).toLocaleString('vi-VN')} đ
+                                                        {Number(bill.finalAmount).toLocaleString('vi-VN')} VND
                                                     </span>
-                                                    <span className="text-[10px] text-slate-400 uppercase font-bold">Thuế: {Number(bill.taxAmount).toLocaleString('vi-VN')} đ</span>
+                                                    <span className="text-[10px] text-slate-400 uppercase font-bold">Tax: {Number(bill.taxAmount).toLocaleString('vi-VN')} VND</span>
                                                 </div>
 
                                                 <button
                                                     onClick={() => handleOpenBillDetail(bill.billID)}
                                                     className="px-3 py-2 bg-slate-100 hover:bg-[#081126] text-slate-700 hover:text-[#DCC8A8] text-xs font-bold rounded-xl border border-slate-300 transition cursor-pointer flex items-center gap-1 shadow-sm"
                                                 >
-                                                    👁️ Chi tiết
+                                                    👁️ Details
                                                 </button>
                                             </div>
                                         </div>
@@ -353,74 +387,92 @@ export default function BillingPayment() {
                                     <h3 className="font-serif text-2xl font-bold text-[#081126] mt-0.5">{selectedOrder.tableName}</h3>
                                     <span className="text-xs text-slate-500 font-mono">Order #{selectedOrder.orderID}</span>
                                 </div>
+                                <span className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${canPaySelectedOrder
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                    : 'bg-amber-100 text-amber-800 border-amber-300'
+                                    }`}>
+                                    {selectedOrder.status}
+                                </span>
                             </div>
 
+                            {!canPaySelectedOrder && (
+                                <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl p-3.5 text-xs space-y-1">
+                                    <p className="font-black uppercase tracking-wider text-[11px]">⚠️ Payment Locked</p>
+                                    <p>
+                                        This order cannot be paid yet because it has not been served.
+                                    </p>
+                                </div>
+                            )}
+
                             <div className="space-y-2 text-xs">
-                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">Món đã phục vụ</span>
+                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">Ordered Items</span>
                                 {selectedOrder.items?.map((it, idx) => (
                                     <div key={idx} className="flex justify-between items-center text-slate-700">
                                         <span>{it.itemName} <strong className="text-slate-900">x{it.quantity}</strong></span>
-                                        <span className="font-mono font-bold">{Number(it.total).toLocaleString('vi-VN')} đ</span>
+                                        <span className="font-mono font-bold">{Number(it.total).toLocaleString('vi-VN')} VND</span>
                                     </div>
                                 ))}
                             </div>
 
                             <div className="pt-2 border-t border-slate-100">
-                                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Mã giảm giá</label>
+                                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Promotion Code</label>
                                 <div className="flex gap-2">
                                     <input
                                         type="text"
-                                        placeholder="VD: LUMIERE10"
+                                        placeholder="e.g. LUMIERE10"
                                         value={promoCode}
                                         onChange={e => setPromoCode(e.target.value.toUpperCase())}
-                                        className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold uppercase"
+                                        disabled={!canPaySelectedOrder}
+                                        className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold uppercase disabled:opacity-50"
                                     />
                                     <button
                                         type="button"
                                         onClick={handleApplyPromo}
-                                        className="px-3 py-2 bg-[#081126] text-[#DCC8A8] font-bold text-xs uppercase rounded-xl hover:bg-slate-800 cursor-pointer"
+                                        disabled={!canPaySelectedOrder}
+                                        className="px-3 py-2 bg-[#081126] text-[#DCC8A8] font-bold text-xs uppercase rounded-xl hover:bg-slate-800 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
-                                        Áp dụng
+                                        Apply
                                     </button>
                                 </div>
                             </div>
 
                             <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2 text-xs">
                                 <div className="flex justify-between text-slate-600">
-                                    <span>Tiền món (Subtotal)</span>
-                                    <span className="font-mono font-bold">{subtotal.toLocaleString('vi-VN')} đ</span>
+                                    <span>Subtotal</span>
+                                    <span className="font-mono font-bold">{subtotal.toLocaleString('vi-VN')} VND</span>
                                 </div>
                                 {discountAmount > 0 && (
                                     <div className="flex justify-between text-emerald-700 font-bold">
-                                        <span>Giảm giá ({appliedPromo?.code})</span>
-                                        <span className="font-mono">-{discountAmount.toLocaleString('vi-VN')} đ</span>
+                                        <span>Discount ({appliedPromo?.code})</span>
+                                        <span className="font-mono">-{discountAmount.toLocaleString('vi-VN')} VND</span>
                                     </div>
                                 )}
                                 <div className="flex justify-between text-slate-600">
-                                    <span>Thuế VAT (8%)</span>
-                                    <span className="font-mono font-bold">{vatAmount.toLocaleString('vi-VN')} đ</span>
+                                    <span>VAT (8%)</span>
+                                    <span className="font-mono font-bold">{vatAmount.toLocaleString('vi-VN')} VND</span>
                                 </div>
                                 <div className="flex justify-between text-base font-black text-[#081126] pt-2 border-t border-slate-200">
-                                    <span>Tổng thanh toán</span>
-                                    <span className="text-emerald-700">{grandTotal.toLocaleString('vi-VN')} đ</span>
+                                    <span>Grand Total</span>
+                                    <span className="text-emerald-700">{grandTotal.toLocaleString('vi-VN')} VND</span>
                                 </div>
                             </div>
 
                             <form onSubmit={handleProcessPayment} className="space-y-4">
                                 <div>
-                                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Phương thức thanh toán</label>
+                                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Payment Method</label>
                                     <div className="grid grid-cols-2 gap-2">
                                         {[
                                             { id: 'VietQR', name: 'VietQR (Bank)', icon: '📱' },
-                                            { id: 'MoMo', name: 'Ví MoMo', icon: '👛' },
+                                            { id: 'MoMo', name: 'MoMo Wallet', icon: '👛' },
                                             { id: 'VNPay', name: 'VNPay-QR', icon: '💳' },
-                                            { id: 'Cash', name: 'Tiền mặt', icon: '💵' },
+                                            { id: 'Cash', name: 'Cash', icon: '💵' },
                                         ].map(m => (
                                             <button
                                                 key={m.id}
                                                 type="button"
+                                                disabled={!canPaySelectedOrder}
                                                 onClick={() => setPaymentMethod(m.id)}
-                                                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center justify-center gap-1.5 ${paymentMethod === m.id ? 'bg-[#081126] text-[#DCC8A8] border-[#DCC8A8] shadow' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                                className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${paymentMethod === m.id ? 'bg-[#081126] text-[#DCC8A8] border-[#DCC8A8] shadow' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                                                     }`}
                                             >
                                                 <span>{m.icon}</span>
@@ -430,10 +482,10 @@ export default function BillingPayment() {
                                     </div>
                                 </div>
 
-                                {paymentMethod === 'VietQR' && (
+                                {canPaySelectedOrder && paymentMethod === 'VietQR' && (
                                     <div className="rounded-2xl border-2 border-sky-300 bg-sky-50/50 p-4 text-center space-y-3">
                                         <div className="flex items-center justify-between px-2">
-                                            <span className="text-[11px] font-black text-[#081126] uppercase">VietQR • Tự điền tiền 100%</span>
+                                            <span className="text-[11px] font-black text-[#081126] uppercase">VietQR • Auto-filled Amount</span>
                                             <span className="text-[10px] bg-sky-200 text-sky-800 font-bold px-2 py-0.5 rounded-full">Napas 24/7</span>
                                         </div>
                                         {dynamicVietQrUrl && (
@@ -445,17 +497,17 @@ export default function BillingPayment() {
                                             <p className="font-bold text-slate-900">{RESTAURANT_PAYMENT_CONFIG.accountName}</p>
                                             <p className="text-slate-500">{RESTAURANT_PAYMENT_CONFIG.bankId} • {RESTAURANT_PAYMENT_CONFIG.accountNo}</p>
                                             <p className="text-base font-black text-emerald-700 pt-1 font-sans">
-                                                Số tiền: {grandTotal.toLocaleString('vi-VN')} đ
+                                                Amount: {grandTotal.toLocaleString('vi-VN')} VND
                                             </p>
                                         </div>
                                     </div>
                                 )}
 
-                                {paymentMethod === 'MoMo' && (
+                                {canPaySelectedOrder && paymentMethod === 'MoMo' && (
                                     <div className="rounded-2xl border-2 border-pink-300 bg-pink-50/50 p-4 text-center space-y-3">
                                         <div className="flex items-center justify-between px-2">
-                                            <span className="text-[11px] font-black text-[#A50064] uppercase">MoMo • Tự điền tiền 100%</span>
-                                            <span className="text-[10px] bg-pink-200 text-[#A50064] font-bold px-2 py-0.5 rounded-full">Ví Điện Tử</span>
+                                            <span className="text-[11px] font-black text-[#A50064] uppercase">MoMo • Auto-filled Amount</span>
+                                            <span className="text-[10px] bg-pink-200 text-[#A50064] font-bold px-2 py-0.5 rounded-full">E-Wallet</span>
                                         </div>
                                         {dynamicMomoQrUrl && (
                                             <div className="bg-white p-2.5 rounded-2xl border border-pink-100 shadow-md inline-block">
@@ -463,42 +515,42 @@ export default function BillingPayment() {
                                             </div>
                                         )}
                                         <div className="text-xs text-slate-700 space-y-0.5 font-mono">
-                                            <p className="font-bold text-[#A50064]">Ví MoMo: {RESTAURANT_PAYMENT_CONFIG.momoPhone}</p>
+                                            <p className="font-bold text-[#A50064]">MoMo Wallet: {RESTAURANT_PAYMENT_CONFIG.momoPhone}</p>
                                             <p className="font-bold text-slate-900">{RESTAURANT_PAYMENT_CONFIG.accountName}</p>
                                             <p className="text-base font-black text-[#A50064] pt-1 font-sans">
-                                                Số tiền: {grandTotal.toLocaleString('vi-VN')} đ
+                                                Amount: {grandTotal.toLocaleString('vi-VN')} VND
                                             </p>
                                         </div>
                                     </div>
                                 )}
 
-                                {paymentMethod === 'VNPay' && (
+                                {canPaySelectedOrder && paymentMethod === 'VNPay' && (
                                     <div className="rounded-2xl border border-blue-200 bg-blue-50/50 p-4 text-center space-y-2">
-                                        <span className="text-xs font-black text-[#005BAA] uppercase block">Cổng thanh toán VNPAY-QR</span>
+                                        <span className="text-xs font-black text-[#005BAA] uppercase block">VNPAY-QR Payment Gateway</span>
                                         {vnpayQrCode ? (
                                             <img src={vnpayQrCode} alt="VNPay QR" className="mx-auto h-48 w-48 rounded-xl border border-blue-300 bg-white p-2 shadow-sm" />
                                         ) : (
-                                            <div className="py-12 text-xs text-slate-400">Đang khởi tạo VNPay...</div>
+                                            <div className="py-12 text-xs text-slate-400">Initializing VNPay QR...</div>
                                         )}
-                                        <p className="text-sm font-black text-[#005BAA] font-sans">Số tiền: {grandTotal.toLocaleString('vi-VN')} đ</p>
+                                        <p className="text-sm font-black text-[#005BAA] font-sans">Amount: {grandTotal.toLocaleString('vi-VN')} VND</p>
                                     </div>
                                 )}
 
-                                {paymentMethod === 'Cash' && (
+                                {canPaySelectedOrder && paymentMethod === 'Cash' && (
                                     <div className="space-y-2">
-                                        <label className="block text-xs font-bold text-slate-700 uppercase">Tiền khách đưa (VND)</label>
+                                        <label className="block text-xs font-bold text-slate-700 uppercase">Cash Received (VND)</label>
                                         <input
                                             type="number"
                                             required
-                                            placeholder={`Tối thiểu ${grandTotal}`}
+                                            placeholder={`Minimum ${grandTotal}`}
                                             value={cashGiven}
                                             onChange={e => setCashGiven(e.target.value)}
                                             className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs font-mono font-bold"
                                         />
                                         {cashGiven && (
                                             <div className="text-xs font-bold text-emerald-800 bg-emerald-50 p-2.5 rounded-xl border border-emerald-200 flex justify-between">
-                                                <span>Tiền thối lại:</span>
-                                                <span className="font-mono">{calculatedChange.toLocaleString('vi-VN')} đ</span>
+                                                <span>Change Due:</span>
+                                                <span className="font-mono">{calculatedChange.toLocaleString('vi-VN')} VND</span>
                                             </div>
                                         )}
                                     </div>
@@ -506,9 +558,12 @@ export default function BillingPayment() {
 
                                 <button
                                     type="submit"
-                                    className="w-full py-3.5 bg-gradient-to-r from-emerald-600 via-emerald-700 to-emerald-600 text-white font-black text-xs uppercase tracking-wider rounded-2xl hover:bg-emerald-800 transition cursor-pointer shadow-lg"
+                                    disabled={!canPaySelectedOrder}
+                                    className="w-full py-3.5 bg-gradient-to-r from-emerald-600 via-emerald-700 to-emerald-600 text-white font-black text-xs uppercase tracking-wider rounded-2xl hover:bg-emerald-800 transition cursor-pointer shadow-lg disabled:from-slate-300 disabled:via-slate-300 disabled:to-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed disabled:shadow-none"
                                 >
-                                    Xác nhận thanh toán & Xuất hóa đơn
+                                    {canPaySelectedOrder
+                                        ? 'Confirm Payment & Issue Invoice'
+                                        : 'Waiting for Order to be Served'}
                                 </button>
                             </form>
                         </div>
@@ -516,7 +571,7 @@ export default function BillingPayment() {
 
                     {activeTab === 'paid' && (
                         <div className="bg-slate-50 rounded-3xl border border-dashed border-slate-300 p-8 text-center text-slate-400 text-xs">
-                            💡 Chọn bấm nút <strong className="text-slate-700">👁️ Chi tiết</strong> trên bất kỳ hóa đơn nào ở bảng bên trái để xem đầy đủ thông tin
+                            💡 Click <strong className="text-slate-700">👁️ Details</strong> on any bill on the left to view full invoice details.
                         </div>
                     )}
                 </div>
@@ -530,12 +585,12 @@ export default function BillingPayment() {
                         <div className="flex justify-between items-start pb-4 border-b border-slate-200">
                             <div>
                                 <span className="text-[10px] font-black uppercase text-emerald-700 tracking-wider">
-                                    ✦ CHI TIẾT HÓA ĐƠN HOÀN TẤT ✦
+                                    ✦ COMPLETED INVOICE DETAILS ✦
                                 </span>
                                 <h3 className="font-serif text-2xl font-bold text-[#081126] mt-0.5">
                                     {selectedBillDetail.InvoiceCode || `HD-${String(selectedBillDetail.billID).padStart(4, '0')}`}
                                 </h3>
-                                <p className="text-xs text-slate-400">Thời gian tạo: {new Date(selectedBillDetail.createdAt).toLocaleString('vi-VN')}</p>
+                                <p className="text-xs text-slate-400">Created at: {new Date(selectedBillDetail.createdAt).toLocaleString('vi-VN')}</p>
                             </div>
                             <button
                                 onClick={() => setShowDetailModal(false)}
@@ -547,25 +602,25 @@ export default function BillingPayment() {
 
                         <div className="grid grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs">
                             <div>
-                                <span className="text-slate-400 block text-[10px] uppercase font-bold">Bàn phục vụ:</span>
+                                <span className="text-slate-400 block text-[10px] uppercase font-bold">Table:</span>
                                 <strong className="text-slate-800 text-sm">{selectedBillDetail.tableName || `Order #${selectedBillDetail.orderID}`}</strong>
                             </div>
                         </div>
 
                         <div className="border border-slate-200 rounded-2xl overflow-hidden">
                             <div className="bg-slate-100 px-4 py-2 font-bold text-xs text-slate-700 grid grid-cols-12">
-                                <span className="col-span-6">Tên món</span>
-                                <span className="col-span-2 text-center">SL</span>
-                                <span className="col-span-2 text-right">Đơn giá</span>
-                                <span className="col-span-2 text-right">Thành tiền</span>
+                                <span className="col-span-6">Item</span>
+                                <span className="col-span-2 text-center">Qty</span>
+                                <span className="col-span-2 text-right">Unit Price</span>
+                                <span className="col-span-2 text-right">Total</span>
                             </div>
                             <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto text-xs">
                                 {selectedBillDetail.items?.map((it, idx) => (
                                     <div key={idx} className="px-4 py-2.5 grid grid-cols-12 items-center text-slate-700">
                                         <span className="col-span-6 font-bold text-slate-800">{it.itemName}</span>
                                         <span className="col-span-2 text-center font-mono">x{it.quantity}</span>
-                                        <span className="col-span-2 text-right font-mono text-slate-500">{Number(it.unitPrice).toLocaleString('vi-VN')} đ</span>
-                                        <span className="col-span-2 text-right font-mono font-bold text-slate-900">{Number(it.total).toLocaleString('vi-VN')} đ</span>
+                                        <span className="col-span-2 text-right font-mono text-slate-500">{Number(it.unitPrice).toLocaleString('vi-VN')} VND</span>
+                                        <span className="col-span-2 text-right font-mono font-bold text-slate-900">{Number(it.total).toLocaleString('vi-VN')} VND</span>
                                     </div>
                                 ))}
                             </div>
@@ -573,22 +628,22 @@ export default function BillingPayment() {
 
                         <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-1.5 text-xs">
                             <div className="flex justify-between text-slate-600">
-                                <span>Tổng tiền món (Subtotal):</span>
-                                <span className="font-mono font-bold">{Number(selectedBillDetail.subTotal).toLocaleString('vi-VN')} đ</span>
+                                <span>Subtotal:</span>
+                                <span className="font-mono font-bold">{Number(selectedBillDetail.subTotal).toLocaleString('vi-VN')} VND</span>
                             </div>
                             {selectedBillDetail.discountAmount > 0 && (
                                 <div className="flex justify-between text-emerald-700 font-bold">
-                                    <span>Voucher giảm giá ({selectedBillDetail.promotion?.code || 'Khuyến mãi'}):</span>
-                                    <span className="font-mono">-{Number(selectedBillDetail.discountAmount).toLocaleString('vi-VN')} đ</span>
+                                    <span>Promo Discount ({selectedBillDetail.promotion?.code || 'Promotion'}):</span>
+                                    <span className="font-mono">-{Number(selectedBillDetail.discountAmount).toLocaleString('vi-VN')} VND</span>
                                 </div>
                             )}
                             <div className="flex justify-between text-slate-600">
-                                <span>Thuế GTGT (VAT 8%):</span>
-                                <span className="font-mono font-bold">{Number(selectedBillDetail.taxAmount).toLocaleString('vi-VN')} đ</span>
+                                <span>VAT (8%):</span>
+                                <span className="font-mono font-bold">{Number(selectedBillDetail.taxAmount).toLocaleString('vi-VN')} VND</span>
                             </div>
                             <div className="flex justify-between text-base font-black text-emerald-800 pt-2 border-t border-slate-200">
-                                <span>TỔNG CỘNG THANH TOÁN:</span>
-                                <span>{Number(selectedBillDetail.finalAmount).toLocaleString('vi-VN')} đ</span>
+                                <span>TOTAL AMOUNT DUE:</span>
+                                <span>{Number(selectedBillDetail.finalAmount).toLocaleString('vi-VN')} VND</span>
                             </div>
                         </div>
 
@@ -597,7 +652,7 @@ export default function BillingPayment() {
                                 onClick={() => setShowDetailModal(false)}
                                 className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 font-bold uppercase text-xs rounded-xl cursor-pointer"
                             >
-                                Đóng
+                                Close
                             </button>
                             <button
                                 onClick={() => {
@@ -624,11 +679,11 @@ export default function BillingPayment() {
                                         createdAt: new Date(selectedBillDetail.createdAt).toLocaleString('vi-VN')
                                     });
                                     setShowDetailModal(false);
-                                    setShowReceiptModal(true); 
+                                    setShowReceiptModal(true);
                                 }}
                                 className="px-5 py-2.5 bg-[#081126] text-[#DCC8A8] hover:bg-slate-800 font-bold uppercase text-xs rounded-xl cursor-pointer flex items-center gap-1.5 shadow-lg"
                             >
-                                <IconGlyph glyph="🖨️" size={14} /> In / Xuất Hóa Đơn
+                                <IconGlyph glyph="🖨️" size={14} /> Print / Export Invoice
                             </button>
                         </div>
                     </div>
@@ -641,9 +696,9 @@ export default function BillingPayment() {
                         <div id="print-receipt-area">
                             <div className="text-center pb-4 border-b border-dashed border-slate-300 space-y-1">
                                 <h3 className="font-serif font-black text-xl text-[#081126]">LUMIÈRE RESTAURANT</h3>
-                                <p className="text-[10px] text-slate-500">123 Đại Lộ Hòa Bình, Cần Thơ</p>
-                                <p className="text-[10px] font-bold">HÓA ĐƠN: HD-{String(receiptData.billID).padStart(4, '0')}</p>
-                                {receiptData.transactionNo && <p className="text-[9px] text-slate-500">Mã GD: {receiptData.transactionNo}</p>}
+                                <p className="text-[10px] text-slate-500">123 Hoa Binh Blvd, Can Tho</p>
+                                <p className="text-[10px] font-bold">INVOICE: HD-{String(receiptData.billID).padStart(4, '0')}</p>
+                                {receiptData.transactionNo && <p className="text-[9px] text-slate-500">Tx Ref: {receiptData.transactionNo}</p>}
                                 <p className="text-[10px] text-slate-400">{receiptData.createdAt}</p>
                                 <p className="text-[10px] font-bold text-slate-700">{receiptData.tableName}</p>
                             </div>
@@ -652,37 +707,37 @@ export default function BillingPayment() {
                                 {receiptData.items?.map((it, idx) => (
                                     <div key={idx} className="flex justify-between">
                                         <span>{it.itemName} x{it.quantity}</span>
-                                        <span>{Number(it.total || it.unitPrice * it.quantity).toLocaleString('vi-VN')} đ</span>
+                                        <span>{Number(it.total || it.unitPrice * it.quantity).toLocaleString('vi-VN')} VND</span>
                                     </div>
                                 ))}
                             </div>
 
                             <div className="py-4 space-y-1.5 border-b border-dashed border-slate-300">
                                 <div className="flex justify-between">
-                                    <span>Tiền món (Subtotal):</span>
-                                    <span>{Number(receiptData.subTotal).toLocaleString('vi-VN')} đ</span>
+                                    <span>Subtotal:</span>
+                                    <span>{Number(receiptData.subTotal).toLocaleString('vi-VN')} VND</span>
                                 </div>
                                 {receiptData.discountAmount > 0 && (
                                     <div className="flex justify-between text-emerald-800 font-bold">
-                                        <span>Giảm giá (Voucher):</span>
-                                        <span>-{Number(receiptData.discountAmount).toLocaleString('vi-VN')} đ</span>
+                                        <span>Discount (Voucher):</span>
+                                        <span>-{Number(receiptData.discountAmount).toLocaleString('vi-VN')} VND</span>
                                     </div>
                                 )}
                                 <div className="flex justify-between">
-                                    <span>Thuế VAT (8%):</span>
-                                    <span>{Number(receiptData.taxAmount).toLocaleString('vi-VN')} đ</span>
+                                    <span>VAT (8%):</span>
+                                    <span>{Number(receiptData.taxAmount).toLocaleString('vi-VN')} VND</span>
                                 </div>
                                 <div className="flex justify-between font-bold text-sm pt-2 text-[#081126]">
-                                    <span>TỔNG CỘNG:</span>
-                                    <span>{Number(receiptData.finalAmount).toLocaleString('vi-VN')} đ</span>
+                                    <span>TOTAL:</span>
+                                    <span>{Number(receiptData.finalAmount).toLocaleString('vi-VN')} VND</span>
                                 </div>
                                 <div className="flex justify-between text-[10px] text-slate-500 pt-1">
-                                    <span>Hình thức:</span>
+                                    <span>Payment Method:</span>
                                     <span className="font-bold text-slate-800">{receiptData.paymentMethod}</span>
                                 </div>
                             </div>
 
-                            <div className="text-center pt-3 text-[10px] text-slate-400">Cảm ơn quý khách & Hẹn gặp lại!</div>
+                            <div className="text-center pt-3 text-[10px] text-slate-400">Thank you for dining with us!</div>
                         </div>
 
                         <div className="pt-5 flex justify-between gap-3">
@@ -690,13 +745,13 @@ export default function BillingPayment() {
                                 onClick={() => setShowReceiptModal(false)}
                                 className="w-1/2 py-2.5 bg-slate-200 hover:bg-slate-300 rounded-xl font-bold uppercase cursor-pointer"
                             >
-                                Đóng
+                                Close
                             </button>
                             <button
                                 onClick={() => window.print()}
                                 className="w-1/2 py-2.5 bg-[#081126] text-[#DCC8A8] hover:bg-slate-800 rounded-xl font-bold uppercase cursor-pointer flex items-center justify-center gap-1.5"
                             >
-                                <IconGlyph glyph="🖨️" size={14} /> In / Xuất PDF
+                                <IconGlyph glyph="🖨️" size={14} /> Print / Export PDF
                             </button>
                         </div>
 

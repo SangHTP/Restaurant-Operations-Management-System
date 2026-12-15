@@ -1,4 +1,5 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { getMenuItems } from '../../api/menuApi';
 import {
     createDailyInventory,
@@ -52,6 +53,11 @@ function formatDate(value) {
 }
 
 export default function DailyInventoryManagement() {
+    const { currentUser } = useAuth();
+    const userRole = (currentUser?.role || currentUser?.roleName || '').trim().toLowerCase();
+    // Chỉ Owner, Admin, Manager mới có quyền thêm/sửa. Kitchen chỉ được xem.
+    const canEdit = ['owner', 'admin', 'manager'].includes(userRole);
+
     const today = getToday();
     const [selectedDate, setSelectedDate] = useState(today);
     const [inventories, setInventories] = useState([]);
@@ -79,6 +85,7 @@ export default function DailyInventoryManagement() {
     });
 
     const isPastDate = Boolean(selectedDate && selectedDate < today);
+    const isReadOnly = !canEdit || isPastDate;
 
     const activeMenuItems = useMemo(() => {
         return menuItems.filter((item) => {
@@ -153,9 +160,9 @@ export default function DailyInventoryManagement() {
         }
     }, [selectedDate]);
 
-    // Fetch the most recent previously set quantity for each menu item (skip on past dates)
+    // Chỉ tải lịch sử 30 ngày gần nhất nếu user có quyền chỉnh sửa và không phải ngày quá khứ
     useEffect(() => {
-        if (!selectedDate || isPastDate || activeMenuItems.length === 0) {
+        if (!canEdit || !selectedDate || isPastDate || activeMenuItems.length === 0) {
             setRecentQuantities({});
             setLoadingRecent(false);
             return;
@@ -220,10 +227,10 @@ export default function DailyInventoryManagement() {
         return () => {
             cancelled = true;
         };
-    }, [selectedDate, isPastDate, activeMenuItems]);
+    }, [canEdit, selectedDate, isPastDate, activeMenuItems]);
 
-    // Sync default / latest / selected date's quantities into the bulk editor (preserving unsaved edits)
     useEffect(() => {
+        if (!canEdit) return;
         setBulkQuantities((prev) => {
             const next = {};
             activeMenuItems.forEach((item) => {
@@ -240,13 +247,14 @@ export default function DailyInventoryManagement() {
             });
             return next;
         });
-    }, [activeMenuItems, todayInventoryMap, recentQuantities]);
+    }, [canEdit, activeMenuItems, todayInventoryMap, recentQuantities]);
 
     useEffect(() => {
+        if (!canEdit) return;
         loadMenuItems().catch((err) => {
             setError(err.message || 'Failed to load menu items.');
         });
-    }, [loadMenuItems]);
+    }, [canEdit, loadMenuItems]);
 
     useEffect(() => {
         loadInventories();
@@ -258,14 +266,13 @@ export default function DailyInventoryManagement() {
     }
 
     function handleBulkQuantityChange(menuItemID, value) {
-        if (isPastDate) return;
+        if (isReadOnly) return;
 
         setBulkQuantities((prev) => ({
             ...prev,
             [menuItemID]: value,
         }));
 
-        // Automatically select the item when the user edits its quantity
         setSelectedIds((prev) => {
             if (prev.has(menuItemID)) return prev;
             const next = new Set(prev);
@@ -275,7 +282,7 @@ export default function DailyInventoryManagement() {
     }
 
     function toggleSelectItem(menuItemID) {
-        if (isPastDate) return;
+        if (isReadOnly) return;
 
         setSelectedIds((prev) => {
             const next = new Set(prev);
@@ -289,13 +296,13 @@ export default function DailyInventoryManagement() {
     }
 
     function handleSelectUnset() {
-        if (isPastDate) return;
+        if (isReadOnly) return;
         setSelectedIds(new Set(unsetMenuItemIds));
         resetMessages();
     }
 
     function handleSelectAll() {
-        if (isPastDate) return;
+        if (isReadOnly) return;
         setSelectedIds(
             new Set(activeMenuItems.map((item) => Number(getMenuItemId(item))))
         );
@@ -310,6 +317,10 @@ export default function DailyInventoryManagement() {
         event.preventDefault();
         resetMessages();
 
+        if (!canEdit) {
+            setError('You do not have permission to modify daily food quantities.');
+            return;
+        }
         if (isPastDate) {
             setError('Cannot add or update food quantities for a past date.');
             return;
@@ -381,6 +392,10 @@ export default function DailyInventoryManagement() {
     }
 
     function handleEdit(item) {
+        if (!canEdit) {
+            setError('You do not have permission to edit food quantities.');
+            return;
+        }
         if (isPastDate) {
             setError('Cannot edit food quantities for a past date.');
             return;
@@ -396,6 +411,10 @@ export default function DailyInventoryManagement() {
     async function handleUpdate(id) {
         resetMessages();
 
+        if (!canEdit) {
+            setError('You do not have permission to update food quantities.');
+            return;
+        }
         if (isPastDate) {
             setError('Cannot edit food quantities for a past date.');
             return;
@@ -411,7 +430,6 @@ export default function DailyInventoryManagement() {
         setSaving(true);
 
         try {
-            // Backend preserves the quantity already used and recalculates remaining stock.
             await updateDailyInventory(id, { initialQuantity });
 
             setEditingId(null);
@@ -438,7 +456,9 @@ export default function DailyInventoryManagement() {
                             Daily Food Quantity
                         </h1>
                         <p className="mt-2 text-sm text-slate-300">
-                            Manage daily food preparation quantities across your entire menu.
+                            {canEdit
+                                ? 'Manage daily food preparation quantities across your entire menu.'
+                                : 'View remaining daily food portions and stock status for kitchen preparation.'}
                         </p>
                     </div>
 
@@ -447,7 +467,7 @@ export default function DailyInventoryManagement() {
                             htmlFor="inventory-date"
                             className="mb-2 block text-xs font-bold text-[#DCC8A8]"
                         >
-                            Management Date
+                            {canEdit ? 'Management Date' : 'View Date'}
                         </label>
                         <input
                             id="inventory-date"
@@ -464,6 +484,13 @@ export default function DailyInventoryManagement() {
                     </div>
                 </div>
             </section>
+
+            {/* Thông báo chế độ chỉ xem đối với Kitchen */}
+            {!canEdit && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                    Read-only mode: Your role can monitor daily food preparation quantities and remaining stock, while Managers and Owners update quantities.
+                </div>
+            )}
 
             {error && (
                 <div
@@ -497,189 +524,191 @@ export default function DailyInventoryManagement() {
                 </div>
             )}
 
-            {/* Bulk Add / Update Food Quantity across the entire active menu */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                        <h2 className="text-lg font-bold text-slate-900">
-                            Add / Update Food Quantity (Full Menu)
-                        </h2>
-                        <p className="mt-1 text-xs text-slate-500">
-                            Adjust quantities for multiple items on {formatDate(selectedDate)} at once. Unset items automatically pre-fill from their most recent previous date.
-                        </p>
-                    </div>
-
-                    <span className="rounded-xl bg-[#081126] px-3 py-2 text-xs font-black text-[#DCC8A8]">
-                        {isPastDate
-                            ? 'READ-ONLY (PAST DATE)'
-                            : loadingRecent
-                                ? 'LOADING HISTORY...'
-                                : `${activeMenuItems.length} MENU ITEMS`}
-                    </span>
-                </div>
-
-                {isPastDate && (
-                    <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
-                        View-only mode: {formatDate(selectedDate)} is in the past. You can only add or modify food quantities for today ({formatDate(today)}) or future dates.
-                    </div>
-                )}
-
-                <form onSubmit={handleBulkSave} className="mt-5 space-y-4">
-                    {/* Bulk controls */}
-                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-                        <input
-                            type="search"
-                            value={menuSearch}
-                            onChange={(event) => setMenuSearch(event.target.value)}
-                            placeholder="Filter menu items by name or ID..."
-                            className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 sm:max-w-xs"
-                        />
-
-                        <div className="flex flex-wrap items-center gap-2">
-                            <button
-                                type="button"
-                                onClick={handleSelectUnset}
-                                disabled={isPastDate || saving || unsetMenuItemIds.length === 0}
-                                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                                Select Unset ({unsetMenuItemIds.length})
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleSelectAll}
-                                disabled={isPastDate || saving || activeMenuItems.length === 0}
-                                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                                Select All
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleClearSelection}
-                                disabled={isPastDate || saving || selectedIds.size === 0}
-                                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                                Clear
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={isPastDate || saving || !selectedDate || selectedIds.size === 0}
-                                className="rounded-xl bg-[#081126] px-4 py-2 text-xs font-bold text-[#DCC8A8] transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                {saving ? 'Saving...' : `Save Selected (${selectedIds.size})`}
-                            </button>
+            {/* CHỈ HIỂN THỊ KHU VỰC THÊM / SỬA HÀNG LOẠT CHO OWNER / ADMIN / MANAGER */}
+            {canEdit && (
+                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900">
+                                Add / Update Food Quantity (Full Menu)
+                            </h2>
+                            <p className="mt-1 text-xs text-slate-500">
+                                Adjust quantities for multiple items on {formatDate(selectedDate)} at once. Unset items automatically pre-fill from their most recent previous date.
+                            </p>
                         </div>
+
+                        <span className="rounded-xl bg-[#081126] px-3 py-2 text-xs font-black text-[#DCC8A8]">
+                            {isPastDate
+                                ? 'READ-ONLY (PAST DATE)'
+                                : loadingRecent
+                                    ? 'LOADING HISTORY...'
+                                    : `${activeMenuItems.length} MENU ITEMS`}
+                        </span>
                     </div>
 
-                    {activeMenuItems.length === 0 ? (
-                        <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                            No active menu items found.
-                        </p>
-                    ) : filteredMenuItems.length === 0 ? (
-                        <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                            No menu items match your search.
-                        </p>
-                    ) : (
-                        <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200">
-                            <table className="w-full min-w-[700px] text-left text-sm">
-                                <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 shadow-xs">
-                                    <tr>
-                                        <th className="w-12 px-4 py-3 text-center">Pick</th>
-                                        <th className="px-4 py-3">Menu Item</th>
-                                        <th className="px-4 py-3">Default Source</th>
-                                        <th className="w-40 px-4 py-3">Initial Quantity</th>
-                                        <th className="px-4 py-3">Date Status</th>
-                                    </tr>
-                                </thead>
-
-                                <tbody className="divide-y divide-slate-100">
-                                    {filteredMenuItems.map((item) => {
-                                        const menuId = Number(getMenuItemId(item));
-                                        const todayInv = todayInventoryMap.get(menuId);
-                                        const recent = recentQuantities[menuId];
-                                        const isSelected = selectedIds.has(menuId);
-                                        const qtyValue = bulkQuantities[menuId] ?? (isPastDate ? '0' : '50');
-
-                                        return (
-                                            <tr
-                                                key={menuId}
-                                                className={`transition ${isSelected ? 'bg-amber-50/50' : 'hover:bg-slate-50/70'}`}
-                                            >
-                                                <td className="px-4 py-3 text-center">
-                                                    <input
-                                                        type="checkbox"
-                                                        aria-label={`Select ${getItemName(item)}`}
-                                                        checked={isSelected}
-                                                        disabled={isPastDate || saving}
-                                                        onChange={() => toggleSelectItem(menuId)}
-                                                        className="h-4 w-4 accent-[#081126] disabled:cursor-not-allowed disabled:opacity-50"
-                                                    />
-                                                </td>
-
-                                                <td className="px-4 py-3 font-semibold text-slate-900">
-                                                    <span>{getItemName(item)}</span>
-                                                    <span className="ml-2 font-mono text-xs font-normal text-slate-400">
-                                                        #{menuId}
-                                                    </span>
-                                                </td>
-
-                                                <td className="px-4 py-3 text-xs">
-                                                    {todayInv ? (
-                                                        <span className="rounded-md bg-emerald-50 px-2 py-1 font-semibold text-emerald-700">
-                                                            Current date ({getInitialQuantity(todayInv)})
-                                                        </span>
-                                                    ) : isPastDate ? (
-                                                        <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-500">
-                                                            Locked (past date)
-                                                        </span>
-                                                    ) : recent ? (
-                                                        <span className="rounded-md bg-amber-50 px-2 py-1 font-semibold text-amber-800">
-                                                            Latest: {recent.initialQuantity} ({formatDate(recent.date)})
-                                                        </span>
-                                                    ) : (
-                                                        <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-500">
-                                                            Default (no prior record)
-                                                        </span>
-                                                    )}
-                                                </td>
-
-                                                <td className="px-4 py-3">
-                                                    <input
-                                                        type="number"
-                                                        min="0"
-                                                        step="1"
-                                                        disabled={isPastDate || saving}
-                                                        aria-label={`Quantity for ${getItemName(item)}`}
-                                                        value={todayInv || !isPastDate ? qtyValue : ''}
-                                                        placeholder={isPastDate ? '—' : undefined}
-                                                        onChange={(event) =>
-                                                            handleBulkQuantityChange(menuId, event.target.value)
-                                                        }
-                                                        className="w-28 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
-                                                    />
-                                                </td>
-
-                                                <td className="px-4 py-3 text-xs">
-                                                    {todayInv ? (
-                                                        <span className="font-semibold text-slate-700">
-                                                            Set · Remaining: {getRemainingQuantity(todayInv)}
-                                                        </span>
-                                                    ) : (
-                                                        <span className="text-slate-400">
-                                                            Not set for {formatDate(selectedDate)}
-                                                        </span>
-                                                    )}
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
+                    {isPastDate && (
+                        <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                            View-only mode: {formatDate(selectedDate)} is in the past. You can only add or modify food quantities for today ({formatDate(today)}) or future dates.
                         </div>
                     )}
-                </form>
-            </section>
 
-            {/* Food Inventory List */}
+                    <form onSubmit={handleBulkSave} className="mt-5 space-y-4">
+                        {/* Bulk controls */}
+                        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                            <input
+                                type="search"
+                                value={menuSearch}
+                                onChange={(event) => setMenuSearch(event.target.value)}
+                                placeholder="Filter menu items by name or ID..."
+                                className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 sm:max-w-xs"
+                            />
+
+                            <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handleSelectUnset}
+                                    disabled={isPastDate || saving || unsetMenuItemIds.length === 0}
+                                    className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                    Select Unset ({unsetMenuItemIds.length})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleSelectAll}
+                                    disabled={isPastDate || saving || activeMenuItems.length === 0}
+                                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                    Select All
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleClearSelection}
+                                    disabled={isPastDate || saving || selectedIds.size === 0}
+                                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                    Clear
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={isPastDate || saving || !selectedDate || selectedIds.size === 0}
+                                    className="rounded-xl bg-[#081126] px-4 py-2 text-xs font-bold text-[#DCC8A8] transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    {saving ? 'Saving...' : `Save Selected (${selectedIds.size})`}
+                                </button>
+                            </div>
+                        </div>
+
+                        {activeMenuItems.length === 0 ? (
+                            <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                                No active menu items found.
+                            </p>
+                        ) : filteredMenuItems.length === 0 ? (
+                            <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                                No menu items match your search.
+                            </p>
+                        ) : (
+                            <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200">
+                                <table className="w-full min-w-[700px] text-left text-sm">
+                                    <thead className="sticky top-0 z-10 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 shadow-xs">
+                                        <tr>
+                                            <th className="w-12 px-4 py-3 text-center">Pick</th>
+                                            <th className="px-4 py-3">Menu Item</th>
+                                            <th className="px-4 py-3">Default Source</th>
+                                            <th className="w-40 px-4 py-3">Initial Quantity</th>
+                                            <th className="px-4 py-3">Date Status</th>
+                                        </tr>
+                                    </thead>
+
+                                    <tbody className="divide-y divide-slate-100">
+                                        {filteredMenuItems.map((item) => {
+                                            const menuId = Number(getMenuItemId(item));
+                                            const todayInv = todayInventoryMap.get(menuId);
+                                            const recent = recentQuantities[menuId];
+                                            const isSelected = selectedIds.has(menuId);
+                                            const qtyValue = bulkQuantities[menuId] ?? (isPastDate ? '0' : '50');
+
+                                            return (
+                                                <tr
+                                                    key={menuId}
+                                                    className={`transition ${isSelected ? 'bg-amber-50/50' : 'hover:bg-slate-50/70'}`}
+                                                >
+                                                    <td className="px-4 py-3 text-center">
+                                                        <input
+                                                            type="checkbox"
+                                                            aria-label={`Select ${getItemName(item)}`}
+                                                            checked={isSelected}
+                                                            disabled={isPastDate || saving}
+                                                            onChange={() => toggleSelectItem(menuId)}
+                                                            className="h-4 w-4 accent-[#081126] disabled:cursor-not-allowed disabled:opacity-50"
+                                                        />
+                                                    </td>
+
+                                                    <td className="px-4 py-3 font-semibold text-slate-900">
+                                                        <span>{getItemName(item)}</span>
+                                                        <span className="ml-2 font-mono text-xs font-normal text-slate-400">
+                                                            #{menuId}
+                                                        </span>
+                                                    </td>
+
+                                                    <td className="px-4 py-3 text-xs">
+                                                        {todayInv ? (
+                                                            <span className="rounded-md bg-emerald-50 px-2 py-1 font-semibold text-emerald-700">
+                                                                Current date ({getInitialQuantity(todayInv)})
+                                                            </span>
+                                                        ) : isPastDate ? (
+                                                            <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-500">
+                                                                Locked (past date)
+                                                            </span>
+                                                        ) : recent ? (
+                                                            <span className="rounded-md bg-amber-50 px-2 py-1 font-semibold text-amber-800">
+                                                                Latest: {recent.initialQuantity} ({formatDate(recent.date)})
+                                                            </span>
+                                                        ) : (
+                                                            <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-500">
+                                                                Default (no prior record)
+                                                            </span>
+                                                        )}
+                                                    </td>
+
+                                                    <td className="px-4 py-3">
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            step="1"
+                                                            disabled={isPastDate || saving}
+                                                            aria-label={`Quantity for ${getItemName(item)}`}
+                                                            value={todayInv || !isPastDate ? qtyValue : ''}
+                                                            placeholder={isPastDate ? '—' : undefined}
+                                                            onChange={(event) =>
+                                                                handleBulkQuantityChange(menuId, event.target.value)
+                                                            }
+                                                            className="w-28 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                                                        />
+                                                    </td>
+
+                                                    <td className="px-4 py-3 text-xs">
+                                                        {todayInv ? (
+                                                            <span className="font-semibold text-slate-700">
+                                                                Set · Remaining: {getRemainingQuantity(todayInv)}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-slate-400">
+                                                                Not set for {formatDate(selectedDate)}
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </form>
+                </section>
+            )}
+
+            {/* Food Inventory List (Cả Manager và Kitchen đều xem được) */}
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
                     <div>
@@ -730,15 +759,15 @@ export default function DailyInventoryManagement() {
                         </p>
                         <p className="mt-1 text-xs text-slate-500">
                             {inventories.length === 0
-                                ? isPastDate
-                                    ? 'No food quantities were recorded on this past date.'
+                                ? isPastDate || !canEdit
+                                    ? 'No food quantities were recorded on this date.'
                                     : 'Select items and save quantities using the menu table above.'
                                 : 'Try a different search keyword.'}
                         </p>
                     </div>
                 ) : (
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[850px] text-left text-sm">
+                        <table className="w-full min-w-[760px] text-left text-sm">
                             <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                                 <tr>
                                     <th className="px-5 py-3">ID</th>
@@ -747,7 +776,7 @@ export default function DailyInventoryManagement() {
                                     <th className="px-5 py-3">Initial</th>
                                     <th className="px-5 py-3">Remaining</th>
                                     <th className="px-5 py-3">Status</th>
-                                    <th className="px-5 py-3 text-right">Actions</th>
+                                    {canEdit && <th className="px-5 py-3 text-right">Actions</th>}
                                 </tr>
                             </thead>
 
@@ -756,7 +785,7 @@ export default function DailyInventoryManagement() {
                                     const id = getInventoryId(item);
                                     const initial = getInitialQuantity(item);
                                     const remaining = getRemainingQuantity(item);
-                                    const isEditing = !isPastDate && editingId === id;
+                                    const isEditing = canEdit && !isPastDate && editingId === id;
                                     const lowStock =
                                         initial > 0 && remaining / initial <= 0.2;
 
@@ -835,43 +864,45 @@ export default function DailyInventoryManagement() {
                                                 )}
                                             </td>
 
-                                            <td className="px-5 py-4">
-                                                <div className="flex justify-end gap-2">
-                                                    {isPastDate ? (
-                                                        <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-400">
-                                                            Locked
-                                                        </span>
-                                                    ) : isEditing ? (
-                                                        <>
+                                            {canEdit && (
+                                                <td className="px-5 py-4">
+                                                    <div className="flex justify-end gap-2">
+                                                        {isPastDate ? (
+                                                            <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-400">
+                                                                Locked
+                                                            </span>
+                                                        ) : isEditing ? (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={saving}
+                                                                    onClick={() => handleUpdate(id)}
+                                                                    className="rounded-lg border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                                                                >
+                                                                    {saving ? 'Saving...' : 'Save'}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={saving}
+                                                                    onClick={() => setEditingId(null)}
+                                                                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                                                                >
+                                                                    Cancel
+                                                                </button>
+                                                            </>
+                                                        ) : (
                                                             <button
                                                                 type="button"
                                                                 disabled={saving}
-                                                                onClick={() => handleUpdate(id)}
-                                                                className="rounded-lg border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                                                                onClick={() => handleEdit(item)}
+                                                                className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
                                                             >
-                                                                {saving ? 'Saving...' : 'Save'}
+                                                                Edit
                                                             </button>
-                                                            <button
-                                                                type="button"
-                                                                disabled={saving}
-                                                                onClick={() => setEditingId(null)}
-                                                                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                                                            >
-                                                                Cancel
-                                                            </button>
-                                                        </>
-                                                    ) : (
-                                                        <button
-                                                            type="button"
-                                                            disabled={saving}
-                                                            onClick={() => handleEdit(item)}
-                                                            className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
-                                                        >
-                                                            Edit
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </td>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            )}
                                         </tr>
                                     );
                                 })}

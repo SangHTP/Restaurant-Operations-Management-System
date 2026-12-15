@@ -58,3 +58,11 @@ export async function cancelCustomerReservation(reservationId) {
         }
     ));
 }
+
+export async function getBookedTables(reservationTime) {
+    if (!reservationTime) return [];
+    return readResponse(await fetch(
+        `${API_BASE_URL}/customer-reservations/booked-tables?reservationTime=${encodeURIComponent(reservationTime)}`,
+        { credentials: "include" }
+    ));
+}

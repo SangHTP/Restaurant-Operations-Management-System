@@ -4,6 +4,11 @@ import { useConfirm } from '../../context/ConfirmContext';
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5249/api';
 
+const isItemReady = (item) => {
+    const status = String(item?.status || '').trim().toLowerCase();
+    return status === 'ready';
+};
+
 export default function CompleteServing() {
     const confirm = useConfirm();
     const [orders, setOrders] = useState([]);
@@ -15,7 +20,7 @@ export default function CompleteServing() {
         setTimeout(() => setToast(''), 3500);
     };
 
-    // 1. TẢI DANH SÁCH ĐƠN ĐANG PHỤC VỤ TỪ DATABASE
+    // 1. FETCH SERVING ORDERS FROM DATABASE
     const fetchServingOrders = async () => {
         setLoading(true);
         try {
@@ -25,7 +30,7 @@ export default function CompleteServing() {
                 setOrders(data);
             }
         } catch (error) {
-            showToast('Lỗi tải danh sách phục vụ: ' + error.message);
+            showToast('Failed to load serving orders: ' + error.message);
         } finally {
             setLoading(false);
         }
@@ -33,18 +38,30 @@ export default function CompleteServing() {
 
     useEffect(() => {
         fetchServingOrders();
-        // Tự động tải lại sau mỗi 10 giây để đồng bộ với bếp
+        // Auto-refresh every 10 seconds to stay synced with kitchen
         const interval = setInterval(fetchServingOrders, 10000);
         return () => clearInterval(interval);
     }, []);
 
-    // 2. BẬT / TẮT TRẠNG THÁI MÓN ĐÃ BƯNG (SERVED)
+    // 2. TOGGLE ITEM SERVED STATUS (ONLY ALLOWED WHEN STATUS IS "READY")
     const handleToggleItemServed = async (orderId, itemId) => {
+        const targetOrder = orders.find(o => o.id === orderId);
+        const targetItem = targetOrder?.items?.find(it => it.id === itemId);
+
+        if (!targetItem) return;
+
+        if (!targetItem.served && !isItemReady(targetItem)) {
+            showToast(
+                `Cannot mark "${targetItem.name}" as served. Dish status must be "Ready" (Current: ${targetItem.status || 'Pending'}).`
+            );
+            return;
+        }
+
         try {
             const res = await fetch(`${BASE_URL}/serving/items/${itemId}/toggle`, {
                 method: 'PATCH'
             });
-            if (!res.ok) throw new Error('Không thể cập nhật trạng thái món');
+            if (!res.ok) throw new Error('Unable to update dish status.');
 
             setOrders(prev => prev.map(o => {
                 if (o.id === orderId) {
@@ -58,13 +75,22 @@ export default function CompleteServing() {
         }
     };
 
-    // 3. ĐÁNH DẤU TẤT CẢ MÓN TRONG BÀN ĐÃ LÊN HẾT
+    // 3. MARK ALL ITEMS IN TABLE AS SERVED (ONLY WHEN ALL UNSERVED ITEMS ARE "READY")
     const handleMarkAllServed = async (orderId) => {
+        const targetOrder = orders.find(o => o.id === orderId);
+        const items = targetOrder?.items || [];
+        const hasUnreadyItem = items.some(it => !it.served && !isItemReady(it));
+
+        if (hasUnreadyItem) {
+            showToast(`Cannot mark all dishes as served for Order #${orderId}. All dishes must be in "Ready" status first.`);
+            return;
+        }
+
         try {
             const res = await fetch(`${BASE_URL}/serving/orders/${orderId}/mark-all-served`, {
                 method: 'POST'
             });
-            if (!res.ok) throw new Error('Cập nhật thất bại');
+            if (!res.ok) throw new Error('Failed to update dishes.');
 
             setOrders(prev => prev.map(o => {
                 if (o.id === orderId) {
@@ -72,18 +98,18 @@ export default function CompleteServing() {
                 }
                 return o;
             }));
-            showToast(`Đã đánh dấu tất cả món của đơn #${orderId} đã lên bàn!`);
+            showToast(`All dishes for Order #${orderId} have been marked as served!`);
         } catch (error) {
             showToast(error.message);
         }
     };
 
-    // 4. XÁC NHẬN HOÀN TẤT PHỤC VỤ BÀN (SẴN SÀNG CHO THU NGÂN TÍNH TIỀN)
+    // 4. CONFIRM COMPLETE SERVING (READY FOR CASHIER BILLING)
     const handleCompleteServing = async (orderId) => {
         const shouldComplete = await confirm({
-            title: 'Hoàn tất phục vụ?',
-            message: `Xác nhận đơn #${orderId} đã được phục vụ đầy đủ tất cả món cho khách. Bàn sẵn sàng xuất hóa đơn.`,
-            confirmText: 'Hoàn tất phục vụ',
+            title: 'Complete Serving?',
+            message: `Confirm that all dishes for Order #${orderId} have been served to the guest. The table will be ready for billing.`,
+            confirmText: 'Complete Serving',
             tone: 'warning',
         });
         if (!shouldComplete) return;
@@ -92,10 +118,10 @@ export default function CompleteServing() {
             const res = await fetch(`${BASE_URL}/serving/orders/${orderId}/complete`, {
                 method: 'POST'
             });
-            if (!res.ok) throw new Error('Không thể hoàn tất đơn hàng');
+            if (!res.ok) throw new Error('Unable to complete order serving.');
 
             setOrders(prev => prev.filter(o => o.id !== orderId));
-            showToast(`Đơn #${orderId} đã hoàn tất phục vụ! Đã chuyển sang Thu ngân.`);
+            showToast(`Order #${orderId} serving completed! Sent to Cashier.`);
         } catch (error) {
             showToast(error.message);
         }
@@ -123,40 +149,40 @@ export default function CompleteServing() {
                         Complete Serving & Dish Tracking
                     </h1>
                     <p className="text-xs text-[#8995AD] mt-1.5">
-                        Theo dõi món ăn đã bưng ra bàn cho khách. Đánh dấu tất cả món đã phục vụ để chuyển sang thu ngân.
+                        Keep track of dishes served to customers&apos; tables. Only dishes with &quot;Ready&quot; status can be marked as served before sending to the cashier.
                     </p>
                 </div>
 
-                <div className="relative z-10 flex gap-4 mt-6">
+                <div className="relative z-10 flex gap-4 mt-6 flex-wrap">
                     <div className="bg-white/5 border border-white/10 rounded-xl px-4 py-3">
                         <span className="text-2xl font-black text-amber-400 block">{orders.length}</span>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Bàn đang phục vụ</span>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold">Tables Being Served</span>
                     </div>
                     <div className="bg-white/5 border border-white/10 rounded-xl px-4 py-3">
                         <span className="text-2xl font-black text-emerald-400 block">
                             {orders.reduce((sum, o) => sum + (o.items || []).filter(it => it.served).length, 0)}
                         </span>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Món đã lên bàn</span>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold">Dishes Served</span>
                     </div>
                     <div className="bg-white/5 border border-white/10 rounded-xl px-4 py-3">
                         <span className="text-2xl font-black text-rose-400 block">
                             {orders.reduce((sum, o) => sum + (o.items || []).filter(it => !it.served).length, 0)}
                         </span>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Món đang chờ</span>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold">Dishes Waiting</span>
                     </div>
                 </div>
             </div>
 
             {loading && orders.length === 0 && (
-                <div className="text-center py-12 text-slate-400 text-xs">Đang tải danh sách phục vụ...</div>
+                <div className="text-center py-12 text-slate-400 text-xs">Loading serving orders...</div>
             )}
 
             {/* Serving Tickets Grid */}
             {!loading && orders.length === 0 ? (
                 <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-12 text-center text-slate-400">
                     <IconGlyph glyph="🎉" size={44} className="mb-3" />
-                    <p className="font-serif font-bold text-slate-700 text-lg">Tất cả bàn đã được phục vụ đầy đủ!</p>
-                    <p className="text-xs mt-1">Không có món nào đang đợi bưng ra bàn.</p>
+                    <p className="font-serif font-bold text-slate-700 text-lg">All tables have been fully served!</p>
+                    <p className="text-xs mt-1">There are no dishes waiting to be brought to the table.</p>
                 </div>
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
@@ -165,6 +191,7 @@ export default function CompleteServing() {
                         const servedCount = items.filter(it => it.served).length;
                         const totalItems = items.length;
                         const allServed = totalItems > 0 && servedCount === totalItems;
+                        const canMarkAll = totalItems > 0 && items.every(it => it.served || isItemReady(it));
                         const progress = totalItems > 0 ? Math.round((servedCount / totalItems) * 100) : 0;
 
                         return (
@@ -175,14 +202,14 @@ export default function CompleteServing() {
                                         <div>
                                             <span className="text-[10px] font-bold text-[#DCC8A8] font-mono">Order #{order.id}</span>
                                             <h3 className="font-serif font-bold text-lg text-white">{order.table}</h3>
-                                            <span className="text-[10px] text-slate-400">Phục vụ: {order.server} · Tạo lúc {order.createdAt}</span>
+                                            <span className="text-[10px] text-slate-400">Server: {order.server} · Created at {order.createdAt}</span>
                                         </div>
                                         <div className="text-right">
                                             <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${allServed
-                                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                    : 'bg-amber-100 text-amber-800 border-amber-300'
+                                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                : 'bg-amber-100 text-amber-800 border-amber-300'
                                                 }`}>
-                                                {servedCount}/{totalItems} món
+                                                {servedCount}/{totalItems} dishes
                                             </span>
                                         </div>
                                     </div>
@@ -198,34 +225,44 @@ export default function CompleteServing() {
 
                                 {/* Items */}
                                 <div className="p-5 space-y-2 flex-1">
-                                    {items.map(item => (
-                                        <div
-                                            key={item.id}
-                                            onClick={() => handleToggleItemServed(order.id, item.id)}
-                                            className={`p-3 rounded-2xl border text-xs flex justify-between items-center cursor-pointer transition ${item.served
-                                                    ? 'bg-emerald-50 border-emerald-200'
-                                                    : 'bg-slate-50 border-slate-200 hover:bg-amber-50 hover:border-amber-200'
-                                                }`}
-                                        >
-                                            <div className="flex items-center gap-2">
-                                                <span className={`w-5 h-5 rounded-md flex items-center justify-center border-2 text-[10px] font-bold transition ${item.served
+                                    {items.map(item => {
+                                        const readyToServe = item.served || isItemReady(item);
+                                        return (
+                                            <div
+                                                key={item.id}
+                                                onClick={() => handleToggleItemServed(order.id, item.id)}
+                                                className={`p-3 rounded-2xl border text-xs flex justify-between items-center transition ${item.served
+                                                    ? 'bg-emerald-50 border-emerald-200 cursor-pointer'
+                                                    : readyToServe
+                                                        ? 'bg-slate-50 border-slate-200 hover:bg-amber-50 hover:border-amber-200 cursor-pointer'
+                                                        : 'bg-slate-100/80 border-slate-200 opacity-65 cursor-not-allowed'
+                                                    }`}
+                                            >
+                                                <div className="flex items-center gap-2">
+                                                    <span className={`w-5 h-5 rounded-md flex items-center justify-center border-2 text-[10px] font-bold transition ${item.served
                                                         ? 'bg-emerald-500 border-emerald-500 text-white'
-                                                        : 'bg-white border-slate-300 text-transparent hover:border-emerald-400'
-                                                    }`}>
-                                                    ✓
-                                                </span>
-                                                <span className={`font-bold ${item.served ? 'text-emerald-800 line-through' : 'text-slate-900'}`}>
-                                                    {item.name}
-                                                </span>
+                                                        : readyToServe
+                                                            ? 'bg-white border-slate-300 text-transparent hover:border-emerald-400'
+                                                            : 'bg-slate-200 border-slate-300 text-transparent'
+                                                        }`}>
+                                                        ✓
+                                                    </span>
+                                                    <span className={`font-bold ${item.served ? 'text-emerald-800 line-through' : 'text-slate-900'}`}>
+                                                        {item.name}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                    <span className={`text-[10px] font-mono font-bold ${isItemReady(item) ? 'text-emerald-600' : 'text-amber-600'
+                                                        }`}>
+                                                        [{item.status}]
+                                                    </span>
+                                                    <span className="bg-[#081126] text-[#DCC8A8] font-black text-[10px] px-2 py-0.5 rounded-lg">
+                                                        x{item.qty}
+                                                    </span>
+                                                </div>
                                             </div>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-[10px] text-slate-400 font-mono">[{item.status}]</span>
-                                                <span className="bg-[#081126] text-[#DCC8A8] font-black text-[10px] px-2 py-0.5 rounded-lg">
-                                                    x{item.qty}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    ))}
+                                        );
+                                    })}
                                 </div>
 
                                 {/* Actions */}
@@ -233,20 +270,25 @@ export default function CompleteServing() {
                                     {!allServed && (
                                         <button
                                             onClick={() => handleMarkAllServed(order.id)}
-                                            className="w-full py-2 bg-amber-100 text-amber-800 border border-amber-300 font-bold text-xs uppercase rounded-xl hover:bg-amber-200 transition cursor-pointer"
+                                            disabled={!canMarkAll}
+                                            className={`w-full py-2 font-bold text-xs uppercase rounded-xl border transition ${canMarkAll
+                                                ? 'bg-amber-100 text-amber-800 border-amber-300 hover:bg-amber-200 cursor-pointer'
+                                                : 'bg-slate-200 text-slate-400 border-slate-300 cursor-not-allowed'
+                                                }`}
                                         >
-                                            <IconGlyph glyph="✦" size={14} /> Đánh dấu đã lên hết món
+                                            <IconGlyph glyph="✦" size={14} />{' '}
+                                            {canMarkAll ? 'Mark All Dishes as Served' : 'Waiting for Dishes to be Ready'}
                                         </button>
                                     )}
                                     <button
                                         onClick={() => handleCompleteServing(order.id)}
                                         disabled={!allServed}
-                                        className={`w-full py-2.5 font-extrabold text-xs uppercase rounded-xl transition cursor-pointer shadow-md ${allServed
-                                                ? 'bg-[#081126] text-[#DCC8A8] hover:bg-slate-800'
-                                                : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                        className={`w-full py-2.5 font-extrabold text-xs uppercase rounded-xl transition shadow-md ${allServed
+                                            ? 'bg-[#081126] text-[#DCC8A8] hover:bg-slate-800 cursor-pointer'
+                                            : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                                             }`}
                                     >
-                                        <IconGlyph glyph="✅" size={15} /> Hoàn tất phục vụ bàn
+                                        <IconGlyph glyph="✅" size={15} /> Complete Table Serving
                                     </button>
                                 </div>
                             </div>
